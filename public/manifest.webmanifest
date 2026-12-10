@@ -1,0 +1,12 @@
+{
+  "name": "Codfax AI Company",
+  "short_name": "Codfax",
+  "description": "Central de operações inteligentes da Codfax",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#050816",
+  "theme_color": "#101fc5",
+  "icons": [
+    { "src": "/brand-mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
