@@ -31,6 +31,20 @@ export default function Home() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [tab, setTab] = useState("Visão geral");
   const [connectOpen, setConnectOpen] = useState(false);
+  const [n8nStatus, setN8nStatus] = useState("not_checked");
+  const [checkingN8n, setCheckingN8n] = useState(false);
+  async function checkN8n() {
+    setCheckingN8n(true);
+    try {
+      const response = await fetch("/api/integrations/n8n/status", { cache: "no-store" });
+      const data = await response.json();
+      setN8nStatus(data.status || (data.connected ? "connected" : "unavailable"));
+    } catch {
+      setN8nStatus("unreachable");
+    } finally {
+      setCheckingN8n(false);
+    }
+  }
 
   return (
     <main className="app-shell">
@@ -66,7 +80,7 @@ export default function Home() {
         </div>
       </section>
 
-      {connectOpen && <div className="modal-backdrop" onClick={() => setConnectOpen(false)}><section className="connect-modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><BrandMark size={34}/><button className="icon-btn" onClick={() => setConnectOpen(false)}><X size={18}/></button></div><div className="eyebrow">CENTRAL DE INTEGRAÇÕES</div><h2>Conecte seu ecossistema</h2><p>As conexões serão ativadas individualmente, com permissões explícitas e armazenamento seguro de credenciais.</p><div className="integration-list">{["Google Workspace","WhatsApp Business","Instagram e Facebook","E-mail comercial","Calendário","Provedor de IA","n8n / Automações"].map((n,i)=><div className="integration-row" key={n}><div className="integration-mini">{["G","W","M","@","◷","✳","⌘"][i]}</div><div><b>{n}</b><small>Não conectado</small></div><span className="coming-soon">Configuração pendente</span></div>)}</div><button className="outline-wide" onClick={() => setConnectOpen(false)}>Fechar</button></section></div>}
+      {connectOpen && <div className="modal-backdrop" onClick={() => setConnectOpen(false)}><section className="connect-modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><BrandMark size={34}/><button className="icon-btn" onClick={() => setConnectOpen(false)}><X size={18}/></button></div><div className="eyebrow">CENTRAL DE INTEGRAÇÕES</div><h2>Conecte seu ecossistema</h2><p>As conexões serão ativadas individualmente, com permissões explícitas e armazenamento seguro de credenciais.</p><div className="integration-list">{["Google Workspace","WhatsApp Business","Instagram e Facebook","E-mail comercial","Calendário","Provedor de IA"].map((n,i)=><div className="integration-row" key={n}><div className="integration-mini">{["G","W","M","@","◷","✳"][i]}</div><div><b>{n}</b><small>Não conectado</small></div><span className="coming-soon">Configuração pendente</span></div>)}<div className="integration-row"><div className="integration-mini">⌘</div><div><b>n8n / Oracle Cloud</b><small>{n8nStatus === "connected" ? "Conectado e respondendo" : n8nStatus === "missing_api_key" ? "URL definida · falta chave API" : n8nStatus === "invalid_credentials" ? "Chave API inválida" : n8nStatus === "unreachable" ? "Servidor não respondeu" : n8nStatus === "upstream_error" ? "Erro no servidor n8n" : "Verificar conexão"}</small></div><button className="coming-soon" disabled={checkingN8n} onClick={checkN8n}>{checkingN8n ? "Testando..." : "Testar conexão"}</button></div></div><button className="outline-wide" onClick={() => setConnectOpen(false)}>Fechar</button></section></div>}
     </main>
   );
 }
