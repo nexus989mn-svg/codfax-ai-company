@@ -1,86 +1,95 @@
 "use client";
 
-import { useState } from "react";
-import {
-  Activity, ArrowUpRight, Bot, CalendarDays, CheckCircle2, ChevronRight,
-  CircleDollarSign, Clock3, Command, Cpu, Gauge, Headset, LayoutDashboard,
-  Link2, Menu, MessageSquare, MoreHorizontal, Plus, Search, Settings2,
-  ShieldCheck, Sparkles, Target, Users, X, Zap
-} from "lucide-react";
-import { BrandMark } from "./components/brand-mark";
+import { useEffect, useMemo, useState } from "react";
+import { Activity, Bot, BrainCircuit, BriefcaseBusiness, ChevronDown, CircleDollarSign, Clock3, Command, Cpu, ExternalLink, Globe2, Layers3, Menu, MessageSquareText, Plus, Radio, RefreshCw, Search, ShieldCheck, Sparkles, Target, Workflow, X, Zap } from "lucide-react";
+
+type WorkflowItem = { id: string; name: string; active: boolean; updatedAt?: string | null; tags?: string[] };
+type WorkflowResponse = { connected: boolean; status: string; workflows: WorkflowItem[]; count?: number; checkedAt?: string };
 
 const departments = [
-  { name: "Prospecção", desc: "Pesquisa e qualificação de empresas", icon: Target, status: "Aguardando conexão" },
-  { name: "Comercial", desc: "Abordagens, oportunidades e follow-up", icon: Users, status: "Aguardando conexão" },
-  { name: "Atendimento", desc: "WhatsApp, e-mail e suporte", icon: Headset, status: "Aguardando conexão" },
-  { name: "Agendamentos", desc: "Agenda e reuniões comerciais", icon: CalendarDays, status: "Aguardando conexão" },
-  { name: "Marketing", desc: "Campanhas e conteúdo", icon: Sparkles, status: "Aguardando conexão" },
-  { name: "Financeiro", desc: "Receitas, custos e indicadores", icon: CircleDollarSign, status: "Aguardando conexão" },
+  { title: "Growth Hunter", role: "Pesquisa de mercado e oportunidades", icon: Target, tone: "gold" },
+  { title: "SDR", role: "Qualificação e preparação comercial", icon: MessageSquareText, tone: "green" },
+  { title: "Agent Builder", role: "Arquitetura e criação de agentes", icon: Bot, tone: "blue" },
+  { title: "Landing Pages", role: "Experiências e páginas de conversão", icon: Globe2, tone: "purple" },
+  { title: "Engineering", role: "Desenvolvimento, integrações e QA", icon: Cpu, tone: "cyan" },
+  { title: "Finance", role: "Receita, custos e metas", icon: CircleDollarSign, tone: "gold" },
 ];
 
-const nav = [
-  { label: "Visão geral", icon: LayoutDashboard },
-  { label: "Agentes", icon: Bot },
-  { label: "Prospecção", icon: Target },
-  { label: "Conversas", icon: MessageSquare },
-  { label: "Reuniões", icon: CalendarDays },
-  { label: "Relatórios", icon: Activity },
-];
+function formatDate(value?: string | null) {
+  if (!value) return "Sem registro de atualização";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "Data indisponível" : date.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+}
 
 export default function Home() {
+  const [data, setData] = useState<WorkflowResponse | null>(null);
+  const [loading, setLoading] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [tab, setTab] = useState("Visão geral");
-  const [connectOpen, setConnectOpen] = useState(false);
-  const [n8nStatus, setN8nStatus] = useState("not_checked");
-  const [checkingN8n, setCheckingN8n] = useState(false);
-  async function checkN8n() {
-    setCheckingN8n(true);
+  const [tab, setTab] = useState("Comando central");
+  const [query, setQuery] = useState("");
+  const [lastChecked, setLastChecked] = useState<string | null>(null);
+
+  async function refresh() {
+    setLoading(true);
     try {
-      const response = await fetch("/api/integrations/n8n/status", { cache: "no-store" });
-      const data = await response.json();
-      setN8nStatus(data.status || (data.connected ? "connected" : "unavailable"));
+      const response = await fetch("/api/integrations/n8n/workflows", { cache: "no-store" });
+      const result = await response.json();
+      setData(result);
+      setLastChecked(new Date().toISOString());
     } catch {
-      setN8nStatus("unreachable");
+      setData({ connected: false, status: "unreachable", workflows: [] });
     } finally {
-      setCheckingN8n(false);
+      setLoading(false);
     }
   }
 
+  useEffect(() => { void refresh(); }, []);
+
+  const active = useMemo(() => data?.workflows?.filter(w => w.active).length ?? 0, [data]);
+  const filtered = useMemo(() => (data?.workflows ?? []).filter(w => w.name.toLowerCase().includes(query.toLowerCase())), [data, query]);
+
   return (
-    <main className="app-shell">
-      <aside className={`sidebar ${mobileOpen ? "sidebar-open" : ""}`}>
-        <div className="brand-area"><BrandMark size={38}/><button className="icon-btn mobile-close" onClick={() => setMobileOpen(false)} aria-label="Fechar menu"><X size={18}/></button></div>
-        <div className="workspace-switch"><div className="workspace-avatar">C</div><div><b>Codfax Studio</b><small>Workspace principal</small></div><MoreHorizontal size={18}/></div>
-        <div className="nav-caption">WORKSPACE</div>
-        <nav>{nav.map(item => <button key={item.label} onClick={() => {setTab(item.label);setMobileOpen(false)}} className={tab === item.label ? "nav-item active" : "nav-item"}><item.icon size={18}/><span>{item.label}</span>{item.label === "Agentes" && <i className="nav-dot"/>}</button>)}</nav>
-        <div className="nav-caption nav-caption-bottom">GESTÃO</div>
-        <nav><button className="nav-item" onClick={() => setConnectOpen(true)}><Link2 size={18}/><span>Integrações</span><Plus size={15} className="nav-trailing"/></button><button className="nav-item"><Settings2 size={18}/><span>Configurações</span></button></nav>
-        <div className="sidebar-bottom"><div className="security-note"><ShieldCheck size={17}/><span>Conexões protegidas<br/><small>Permissões sob seu controle</small></span></div><div className="profile"><div className="profile-avatar">C</div><div><b>Administrador</b><small>Proprietário</small></div><MoreHorizontal size={18}/></div></div>
+    <main className="command-shell">
+      <aside className={mobileOpen ? "side-nav open" : "side-nav"}>
+        <div className="brand"><div className="brand-icon"><Command size={21}/></div><div><b>CODFAX</b><span>AI COMPANY</span></div><button className="close-nav" onClick={() => setMobileOpen(false)}><X size={18}/></button></div>
+        <div className="workspace"><div className="workspace-mark">C</div><div><b>Codfax Operations</b><small>Command workspace</small></div><ChevronDown size={15}/></div>
+        <div className="nav-label">JARVIS CONTROL</div>
+        {[["Comando central",BrainCircuit],["Agentes",Bot],["Prospecção",Target],["Soluções",Layers3],["Execuções",Workflow],["Financeiro",CircleDollarSign]].map(([name, Icon]: any) => <button key={name} onClick={() => {setTab(name);setMobileOpen(false)}} className={tab === name ? "nav-link selected" : "nav-link"}><Icon size={17}/><span>{name}</span>{name === "Comando central" && <i/>}</button>)}
+        <div className="side-bottom"><div className="security"><ShieldCheck size={17}/><div><b>Human approval gate</b><small>Nenhuma ação externa sem aprovação</small></div></div><div className="owner"><div className="owner-avatar">W</div><div><b>Owner</b><small>Controle total da operação</small></div></div></div>
       </aside>
-
-      {mobileOpen && <button className="scrim" onClick={() => setMobileOpen(false)} aria-label="Fechar menu"/>}
-      <section className="main-area">
-        <header className="topbar"><button className="icon-btn mobile-menu" onClick={() => setMobileOpen(true)} aria-label="Abrir menu"><Menu/></button><div className="crumb"><span>Codfax</span><ChevronRight size={14}/><b>{tab}</b></div><div className="top-actions"><div className="system-state"><i/>Infraestrutura preparada</div><button className="icon-btn" aria-label="Pesquisar"><Search size={18}/></button><button className="connect-btn" onClick={() => setConnectOpen(true)}><Plus size={16}/> Conectar conta</button></div></header>
-
-        <div className="content">
-          <div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line"/> CENTRAL DE OPERAÇÕES</div><h1>Sua empresa. <em>Em expansão.</em></h1><p className="muted">Acompanhe a operação digital da Codfax em um só lugar.</p></div><div className="date-chip"><Clock3 size={15}/> Painel em tempo real</div></div>
-
-          <section className="hero-card"><div className="hero-glow"/><div className="hero-content"><div className="hero-brand"><BrandMark size={52} compact/><span>CODFAX INTELLIGENCE</span></div><h2>Uma equipe inteligente.<br/><em>Uma operação conectada.</em></h2><p>Conecte suas ferramentas, configure seus agentes e acompanhe cada atividade com transparência.</p><button className="hero-button" onClick={() => setConnectOpen(true)}>Configurar operação <ArrowUpRight size={17}/></button></div><div className="hero-orbit"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="orbit-core"><BrandMark size={76} compact/></div><div className="orbit-node node-one"><Bot size={18}/></div><div className="orbit-node node-two"><Zap size={18}/></div><div className="orbit-node node-three"><Cpu size={18}/></div></div><div className="hero-watermark">C</div></section>
-
-          <div className="section-heading"><div><div className="eyebrow">ACOMPANHAMENTO</div><h2>Visão da operação</h2></div><span className="soft-pill"><i/> Aguardando integrações</span></div>
-          <div className="metric-grid">
-            {[{label:"Agentes ativos",value:"—",note:"Conecte o runtime",icon:Bot},{label:"Leads qualificados",value:"—",note:"Aguardando fonte de dados",icon:Target},{label:"Reuniões marcadas",value:"—",note:"Aguardando agenda",icon:CalendarDays},{label:"Receita registrada",value:"—",note:"Aguardando financeiro",icon:CircleDollarSign}].map(m=><article className="metric-card" key={m.label}><div className="metric-top"><span>{m.label}</span><m.icon size={17}/></div><strong>{m.value}</strong><small>{m.note}</small></article>)}
-          </div>
-
-          <div className="section-heading department-heading"><div><div className="eyebrow">ESTRUTURA DIGITAL</div><h2>Departamentos inteligentes</h2></div><button className="text-btn" onClick={() => setConnectOpen(true)}>Configurar departamentos <ChevronRight size={16}/></button></div>
-          <div className="department-grid">{departments.map(d=><article className="department-card" key={d.name}><div className="department-icon"><d.icon size={19}/></div><div className="department-copy"><b>{d.name}</b><p>{d.desc}</p><small><i/>{d.status}</small></div><ChevronRight size={17} className="department-arrow"/></article>)}</div>
-
-          <div className="bottom-grid"><article className="panel-card"><div className="panel-title"><div><div className="eyebrow">CENTRAL DE ATIVIDADES</div><h3>Últimas movimentações</h3></div><MoreHorizontal size={19}/></div><div className="empty-activity"><div className="empty-logo"><BrandMark size={36} compact/></div><b>A operação ainda não foi conectada</b><p>Quando os agentes começarem a executar tarefas, o histórico aparecerá aqui.</p></div></article><article className="panel-card connect-panel"><div className="panel-title"><div><div className="eyebrow">ECOSSISTEMA</div><h3>Suas integrações</h3></div><Link2 size={18}/></div><div className="integration-placeholder"><div className="integration-symbol"><Link2 size={20}/></div><div><b>Conecte suas contas</b><p>Autorize apenas os serviços que cada agente precisa acessar.</p></div></div><button className="outline-wide" onClick={() => setConnectOpen(true)}>Gerenciar conexões <ChevronRight size={16}/></button></article></div>
-          <footer><BrandMark size={21} compact/><span>CODFAX AI COMPANY</span><span className="footer-right">Sua inteligência. Sua operação. Seu controle.</span></footer>
+      {mobileOpen && <button className="mobile-scrim" onClick={() => setMobileOpen(false)} aria-label="Fechar menu"/>}
+      <section className="main-panel">
+        <header className="topbar"><button className="mobile-menu" onClick={() => setMobileOpen(true)}><Menu/></button><div className="breadcrumb">CODFAX <span>/</span> <b>{tab}</b></div><div className="top-right"><div className={data?.connected ? "connection online" : "connection offline"}><i/>{data?.connected ? "n8n conectado" : "n8n desconectado"}</div><button className="refresh" onClick={() => void refresh()} disabled={loading}><RefreshCw size={15}/><span>{loading ? "Atualizando" : "Sincronizar"}</span></button></div></header>
+        <div className="page-content">
+          <section className="intro"><div><div className="eyebrow"><span/> CENTRAL DE COMANDO JARVIS</div><h1>Uma operação.<em> Um comandante.</em></h1><p>JARVIS coordena os departamentos, distribui tarefas e supervisiona cada execução.</p></div><div className="live-clock"><Radio size={15}/><span>ESTADO DO SISTEMA</span><b>{data?.connected ? "ONLINE" : "SEM CONEXÃO"}</b></div></section>
+          <section className="command-hero">
+            <div className="hero-copy"><div className="jarvis-label"><span className="pulse"/> JARVIS <small>COMMANDER / CORE</small></div><h2>O que precisa ser<br/><em>colocado em operação?</em></h2><p>O comandante central supervisiona prospecção, criação de agentes, desenvolvimento e receita. As ações externas permanecem bloqueadas até sua aprovação.</p><div className="hero-tags"><span><ShieldCheck size={13}/> Aprovação humana</span><span><Zap size={13}/> Delegação centralizada</span></div></div>
+            <div className="core-visual"><div className="ring ring-a"/><div className="ring ring-b"/><div className="ring ring-c"/><div className="core"><BrainCircuit size={42}/><b>J</b></div><div className="sat sat-a"><Target size={17}/></div><div className="sat sat-b"><Bot size={17}/></div><div className="sat sat-c"><Cpu size={17}/></div><div className="sat sat-d"><Globe2 size={17}/></div></div>
+          </section>
+          <section className="metrics">
+            <article><span>Workflows encontrados</span><b>{loading ? "…" : data?.count ?? 0}</b><small>Inventário real do n8n</small></article>
+            <article><span>Workflows ativos</span><b>{loading ? "…" : active}</b><small>Ativos no n8n agora</small></article>
+            <article><span>Agentes autônomos</span><b>—</b><small>Runtime de agentes ainda não instalado</small></article>
+            <article><span>Receita confirmada</span><b>—</b><small>Sem CRM/financeiro conectado</small></article>
+          </section>
+          <section className="office-heading"><div><div className="eyebrow"><span/> AMBIENTE OPERACIONAL</div><h2>Escritório virtual CODFAX</h2><p>Departamentos subordinados ao JARVIS. Status de agente não é inventado.</p></div><div className="floor-legend"><i/> departamentos <i className="yellow"/> comandante</div></section>
+          <section className="virtual-office">
+            <div className="office-wall wall-back"><div className="wall-brand">CODFAX <span>INTELLIGENCE FLOOR</span></div><div className="wall-display"><small>JARVIS SYSTEM STATUS</small><b>{data?.connected ? "CONNECTED" : "OFFLINE"}</b><span>{data?.count ?? 0} WORKFLOWS DETECTED</span></div><div className="wall-display secondary"><small>ACTIVE WORKFLOWS</small><b>{active}</b><span>LIVE N8N INVENTORY</span></div></div>
+            <div className="office-floor">
+              <div className="floor-grid"/>
+              <div className="desk commander-desk"><div className="desk-screen"><BrainCircuit size={20}/><b>JARVIS</b><small>COMMAND CORE</small></div><div className="desk-caption">COMANDO CENTRAL</div></div>
+              {departments.map((agent, index) => { const Icon = agent.icon; return <div className={`desk agent-desk desk-${index + 1}`} key={agent.title}><div className={`agent-avatar ${agent.tone}`}><Icon size={19}/></div><div className="desk-screen"><span className="screen-line"/><span className="screen-line short"/><span className="screen-chart"/></div><div className="desk-caption">{agent.title.toUpperCase()}</div><div className="agent-state"><i/> PREPARADO / SEM RUNTIME</div></div>; })}
+              <div className="floor-plant plant-a"/><div className="floor-plant plant-b"/><div className="floor-table"><Sparkles size={15}/><span>APPROVAL DESK</span></div>
+            </div>
+            <div className="office-front"><span>CODFAX AI COMPANY</span><span>HUMAN-IN-THE-LOOP OPERATIONS</span></div>
+          </section>
+          <section className="lower-grid">
+            <article className="panel workflow-panel"><div className="panel-head"><div><div className="eyebrow">N8N / LIVE INVENTORY</div><h3>Workflows reais</h3></div><span className="count">{data?.count ?? 0}</span></div><div className="search-box"><Search size={15}/><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Buscar workflow conectado"/></div>{loading ? <div className="empty">Consultando o n8n…</div> : !filtered.length ? <div className="empty">{data?.connected ? "Nenhum workflow encontrado no n8n." : "Não foi possível consultar o n8n. Verifique a conexão."}</div> : <div className="workflow-list">{filtered.map(w => <div className="workflow-row" key={w.id}><div className="workflow-icon"><Workflow size={16}/></div><div className="workflow-info"><b>{w.name}</b><small>ID {w.id} · Atualizado {formatDate(w.updatedAt)}</small></div><span className={w.active ? "wf-active" : "wf-inactive"}><i/>{w.active ? "ATIVO" : "INATIVO"}</span></div>)}</div>}</article>
+            <article className="panel status-panel"><div className="eyebrow">INTEGRIDADE OPERACIONAL</div><h3>O que está realmente conectado</h3><div className="status-line"><span>Vercel / produção</span><b className="ok">ONLINE</b></div><div className="status-line"><span>n8n API</span><b className={data?.connected ? "ok" : "bad"}>{data?.connected ? "CONECTADO" : "OFFLINE"}</b></div><div className="status-line"><span>Runtime multiagente</span><b className="pending">PENDENTE</b></div><div className="status-line"><span>Banco operacional</span><b className="pending">NÃO CONFIGURADO</b></div><div className="status-line"><span>Fila persistente / scheduler</span><b className="pending">NÃO CONFIGURADO</b></div><p className="last-check"><Clock3 size={13}/> Última verificação: {lastChecked ? formatDate(lastChecked) : "—"}</p></article>
+          </section>
+          <footer><span>CODFAX AI COMPANY</span><span>JARVIS COMMAND CORE · BUILD EM EVOLUÇÃO</span></footer>
         </div>
       </section>
-
-      {connectOpen && <div className="modal-backdrop" onClick={() => setConnectOpen(false)}><section className="connect-modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><BrandMark size={34}/><button className="icon-btn" onClick={() => setConnectOpen(false)}><X size={18}/></button></div><div className="eyebrow">CENTRAL DE INTEGRAÇÕES</div><h2>Conecte seu ecossistema</h2><p>As conexões serão ativadas individualmente, com permissões explícitas e armazenamento seguro de credenciais.</p><div className="integration-list">{["Google Workspace","WhatsApp Business","Instagram e Facebook","E-mail comercial","Calendário","Provedor de IA"].map((n,i)=><div className="integration-row" key={n}><div className="integration-mini">{["G","W","M","@","◷","✳"][i]}</div><div><b>{n}</b><small>Não conectado</small></div><span className="coming-soon">Configuração pendente</span></div>)}<div className="integration-row"><div className="integration-mini">⌘</div><div><b>n8n / Oracle Cloud</b><small>{n8nStatus === "connected" ? "Conectado e respondendo" : n8nStatus === "missing_api_key" ? "URL definida · falta chave API" : n8nStatus === "invalid_credentials" ? "Chave API inválida" : n8nStatus === "unreachable" ? "Servidor não respondeu" : n8nStatus === "upstream_error" ? "Erro no servidor n8n" : "Verificar conexão"}</small></div><button className="coming-soon" disabled={checkingN8n} onClick={checkN8n}>{checkingN8n ? "Testando..." : "Testar conexão"}</button></div></div><button className="outline-wide" onClick={() => setConnectOpen(false)}>Fechar</button></section></div>}
     </main>
   );
 }
