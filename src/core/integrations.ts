@@ -32,6 +32,25 @@ const json = (token: string, body?: unknown, method = 'POST', extra: Record<stri
   ({ method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': 'codfax', ...extra }, body: body === undefined ? undefined : JSON.stringify(body) });
 const vq = () => `teamId=${encodeURIComponent(E('VERCEL_TEAM_ID'))}`;
 
+function evolutionState(value: unknown): string {
+  const wanted = new Set(['state', 'connectionstate', 'connectionstatus', 'status', 'instancestate']);
+  const seen = new Set<object>();
+  const visit = (v: unknown, depth = 0): string => {
+    if (depth > 6 || v == null) return '';
+    if (typeof v === 'string') return '';
+    if (Array.isArray(v)) { for (const item of v) { const found = visit(item, depth + 1); if (found) return found; } return ''; }
+    if (typeof v !== 'object' || seen.has(v as object)) return '';
+    seen.add(v as object);
+    const obj = v as Record<string, unknown>;
+    for (const [k, x] of Object.entries(obj)) {
+      if (wanted.has(k.toLowerCase().replace(/[_-]/g, '')) && typeof x === 'string' && x.trim()) return x.trim().toLowerCase();
+    }
+    for (const x of Object.values(obj)) { const found = visit(x, depth + 1); if (found) return found; }
+    return '';
+  };
+  return visit(value);
+}
+
 export async function health(kind: string): Promise<{ reachable: boolean; authenticated: boolean; detail: string; latency: number }> {
   await loadKeys(true);
   const miss = missingEnv(kind); const t0 = Date.now();
@@ -52,9 +71,24 @@ export async function health(kind: string): Promise<{ reachable: boolean; authen
       if (r.configured?.apiToken !== true || r.configured?.database !== true) return out(true, false, `Executor no ar, mas falta configuração no serviço: ${[!r.configured?.apiToken && 'token da API', !r.configured?.database && 'banco de leads'].filter(Boolean).join(' e ')}.`);
     }
     else if (kind === 'whatsapp' && evo()) {
-      const r = await call(`${E('EVOLUTION_API_BASE').replace(/\/$/, '')}/instance/connectionState/${encodeURIComponent(E('EVOLUTION_INSTANCE'))}`, { headers: { apikey: E('EVOLUTION_API_KEY') } });
-      const st = String(r.instance?.state ?? r.instance?.connectionStatus ?? r.instance?.connectionState ?? r.connectionState ?? r.state ?? r.connectionStatus ?? r.status ?? r.data?.instance?.state ?? r.data?.state ?? '').toLowerCase();
-      if (!['open', 'connected', 'authenticated'].includes(st)) return out(true, false, `Evolution respondeu, mas a instância "${E('EVOLUTION_INSTANCE')}" informou estado "${st || 'não informado'}". Confira o estado da instância na Evolution.`);
+      const api = E('EVOLUTION_API_BASE').replace(/\/$/, '');
+      const instance = E('EVOLUTION_INSTANCE');
+      const headers = { apikey: E('EVOLUTION_API_KEY') };
+      const r = await call(`${api}/instance/connectionState/${encodeURIComponent(instance)}`, { headers });
+      let st = evolutionState(r);
+      // Algumas versões/instalações retornam um envelope diferente no connectionState.
+      // Nesse caso, consulta a lista oficial e seleciona somente a instância já cadastrada.
+      if (!st) {
+        const all = await call(`${api}/instance/fetchInstances`, { headers });
+        const rows = Array.isArray(all) ? all : Array.isArray(all.instances) ? all.instances : Array.isArray(all.data) ? all.data : [];
+        const match = rows.find((x: Record<string, unknown>) => String(x.instanceName ?? x.name ?? x.instance ?? '') === instance);
+        if (match) st = evolutionState(match);
+      }
+      if (!['open', 'connected', 'authenticated'].includes(st)) {
+        const label = st || 'resposta sem campo de estado';
+        const advice = st === 'close' || st === 'closed' ? 'A instância está desconectada. Reconecte a mesma instância na Evolution.' : st === 'connecting' ? 'A instância ainda está conectando. Aguarde e teste novamente.' : 'A API respondeu, mas não informou um estado reconhecível para essa instância. Confira a versão e a resposta da Evolution.';
+        return out(true, false, `Evolution respondeu; instância "${instance}": "${label}". ${advice}`);
+      }
     } else if (kind === 'whatsapp') await call(`${base.whatsapp()}/${E('WHATSAPP_PHONE_ID')}`, json(E('WHATSAPP_TOKEN'), undefined, 'GET'));
     return out(true, true, 'Conectado e autenticado');
   } catch (e) { const m = (e as Error).message; return out(/^HTTP/.test(m), false, m); }
