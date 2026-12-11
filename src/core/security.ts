@@ -1,6 +1,7 @@
 import { cloud, many, one, system, type Db, type Row } from '../db/pool';
 import { audit, event, log, notify } from './log';
 import { llmReady } from './llm';
+import { loadKeys } from '../server/vault';
 
 /** Pânico: para tudo, derruba acessos e tranca. Só o proprietário destranca, com a senha. */
 export async function lockdown(companyId: string, actor: string, reason: string) {
@@ -22,6 +23,7 @@ export const securityEvent = (c: Db, companyId: string | null, kind: string, det
 export const alert = (c: Db, companyId: string, text: string) => c.query('insert into alerts(company_id,text) select $1,$2 where exists (select 1 from companies where id=$1 and alert_phone is not null)', [companyId, text.slice(0, 900)]);
 export const alertReady = () => !!(process.env.EVOLUTION_API_BASE && process.env.EVOLUTION_API_KEY && process.env.EVOLUTION_INSTANCE);
 export async function sendAlerts() {
+  await loadKeys(true);
   if (!alertReady()) return;
   for (const a of await system((c) => many(c, `update alerts a set attempts=attempts+1,next_try=now()+(attempts+1)*interval '1 minute' from companies co where co.id=a.company_id and co.alert_phone is not null and a.id in (select id from alerts where sent_at is null and attempts<6 and next_try<=now() and at>now()-interval '1 day' order by id limit 5 for update skip locked) returning a.id,a.text,a.at,co.alert_phone`))) {
     try {

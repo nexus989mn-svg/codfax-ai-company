@@ -32,7 +32,8 @@ export async function POST(r: Request) {
       novo = await system(async (c) => {
         const ct = await one(c, `select ct.company_id,ct.lead_id,l.name from contacts ct join leads l on l.id=ct.lead_id where ct.channel='whatsapp' and ct.address=$1 limit 1`, [numero]);
         if (!ct) return false;
-        // só responde quem a equipe já procurou por prospecção: precisa existir mensagem nossa enviada a este número
+        // Mantém a regra original: só processa respostas de contatos para os quais já houve
+        // uma mensagem de WhatsApp executada pela equipe.
         const fizemos = await one(c, `select 1 from approvals where company_id=$1 and action='send_whatsapp' and target=$2 and status='executed' limit 1`, [ct.company_id, numero]);
         if (!fizemos) return false;
         const ins = await one(c, `insert into inbound_messages(company_id,lead_id,channel,address,body,external_id) values ($1,$2,'whatsapp',$3,$4,$5) on conflict do nothing returning id`, [ct.company_id, ct.lead_id, numero, texto, m.key?.id ?? null]);
