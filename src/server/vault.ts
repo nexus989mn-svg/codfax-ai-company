@@ -11,13 +11,16 @@ export function seal(name: string, v: string) { const iv = randomBytes(12); cons
 export function unseal(name: string, b: Buffer) { const d = createDecipheriv('aes-256-gcm', key(), b.subarray(0, 12)); d.setAAD(Buffer.from(name)); d.setAuthTag(b.subarray(12, 28)); return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'); }
 const DEFAULTS: Record<string, string> = { LLM_PROVIDER: 'openai', OPENAI_CHAT_URL: 'https://intelligent-ai-router.lovable.app/api/public/v1/chat/completions', OPENAI_MODEL: 'nexus-auto', VOICE_URL: 'https://intelligent-ai-router.lovable.app/api/public/v1/audio/speech', VOICE_LUNA: '7197b571-8d1f-48c2-b79f-a7d19eef5590', VOICE_DIANA: '663b730b-71c8-4026-a450-88812905ea37' };
 const own = new Map<string, boolean>(); let at = 0, broken = false;
+// As integrações configuradas no painel são a fonte oficial. Evita que valores antigos
+// de ambiente apontem para outra instância ou outro Executor.
+const PANEL_PRIORITY_KEYS = new Set(['EVOLUTION_API_BASE', 'EVOLUTION_INSTANCE', 'EVOLUTION_API_KEY', 'EXECUTOR_LEADS_URL', 'EXECUTOR_TOKEN']);
 export const vaultBroken = () => broken;
 /** Traz as chaves para o processo. O que foi definido direto na Vercel sempre vence. */
 export async function loadKeys(force = false) {
   if (!cloud() || !code() || (!force && Date.now() - at < 30_000)) return; at = Date.now();
   const rows = await system((c) => many(c, 'select name,value from app_keys')); const v: Record<string, string> = { ...DEFAULTS }; broken = false;
   for (const r of rows) try { v[r.name] = unseal(r.name, r.value); } catch { broken = true; log('error', 'chave guardada não abre: o código mudou', { chave: r.name }); }
-  for (const k of new Set([...own.keys(), ...Object.keys(v)])) { if (!own.has(k)) own.set(k, process.env[k] === undefined || process.env[k] === ''); if (!own.get(k)) continue; if (v[k]) process.env[k] = v[k]; else delete process.env[k]; }
+  for (const k of new Set([...own.keys(), ...Object.keys(v)])) { if (!own.has(k)) own.set(k, process.env[k] === undefined || process.env[k] === ''); if (v[k] && (own.get(k) || PANEL_PRIORITY_KEYS.has(k))) process.env[k] = v[k]; else if (own.get(k) && !v[k]) delete process.env[k]; }
 }
 export async function storeKeys(v: Record<string, string>) { await system(async (c) => { for (const [k, x] of Object.entries(v)) await c.query('insert into app_keys(name,value) values ($1,$2) on conflict (name) do update set value=$2,updated_at=now()', [k, seal(k, x)]); }); await loadKeys(true); }
 
@@ -34,6 +37,9 @@ export async function ensureClock() {
 const same = (a: string, b: string) => { const h = (s: string) => createHash('sha256').update(s).digest(); return timingSafeEqual(h(a), h(b)); };
 /** Chave do endereço do despertador, derivada do código de instalação: some se o código mudar. */
 export const wakeKey = () => { const c = code(); return c ? createHmac('sha256', c).update('codfax-turno').digest('base64url').slice(0, 32) : null; };
+export const zapKey = () => { const c = code(); return c ? createHmac('sha256', c).update('codfax-whatsapp').digest('base64url').slice(0, 32) : null; };
+const host = () => process.env.CODFAX_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
+export const zapUrl = () => { const h = host(), k = zapKey(); return h && k ? `${h}/api/whatsapp?k=${k}` : null; };
 export const wakeUrl = () => { const host = process.env.CODFAX_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`); const k = wakeKey(); return host && k ? `${host}/api/turno?k=${k}` : null; };
 /** Aceita o despertador do banco (Supabase), o cron da Vercel (CRON_SECRET) ou o endereço com chave (n8n, cron-job.org). */
 export async function clockOk(header: string | null, key: string | null) {
