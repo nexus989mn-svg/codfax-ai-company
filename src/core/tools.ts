@@ -5,7 +5,7 @@ import { audit, event, notify } from './log';
 import { agentBySlug, team } from './catalog';
 import { fetchPage, findImages, getImage } from './web';
 import { createCharge, goal, goalText, makeContract } from './charges';
-import { INTEGRATIONS, githubRead, leadSearch, missingEnv, n8nWorkflows, vercelDeployments } from './integrations';
+import { INTEGRATIONS, githubRead, leadSearch, missingEnv, vercelDeployments } from './integrations';
 import { checkSite } from './site-check';
 
 export type Cls = 'control' | 'read' | 'research' | 'prepare' | 'external';
@@ -46,11 +46,8 @@ export async function contactGuard(c: Db, channel: string, address: string, exce
   if (await one(c, 'select 1 from suppressions where channel=$1 and address=$2', [channel, address])) return 'Este contato pediu para não receber mensagens';
   const r = await one(c, `select count(*) filter (where coalesce(executed_at,created_at) > now()-interval '7 days') as week, count(*) as total from approvals
     where action=$1 and target=$2 and id<>$3 and status in ('pending','approved','executing','executed','uncertain')`, [`send_${channel}`, address, exceptId]);
-  // depois que o cliente responde, a conversa segue (com teto), sem esperar 7 dias
-  const conversa = await one(c, `select 1 from inbound_messages i where i.channel=$1 and i.address=$2 and i.at > coalesce((select max(coalesce(executed_at,created_at)) from approvals where action=$3 and target=$2 and id<>$4 and status in ('pending','approved','executing','executed','uncertain')), '-infinity')`, [channel, address, `send_${channel}`, exceptId]);
-  if (conversa) return r!.total >= 30 ? 'Limite de 30 mensagens nesta conversa atingido' : null;
-  if (r!.week > 0) return 'Já existe mensagem para este contato nos últimos 7 dias. Se ele responder, a conversa continua.';
-  if (r!.total >= 3) return 'Limite de 3 mensagens sem resposta atingido';
+  if (r!.week > 0) return 'Já existe mensagem para este contato nos últimos 7 dias';
+  if (r!.total >= 3) return 'Limite de 3 mensagens por contato atingido';
   return null;
 }
 const sender = (channel: 'email' | 'whatsapp', schema: z.ZodType): Tool => ({
@@ -92,7 +89,7 @@ export const TOOLS: Record<string, Tool> = {
     }) },
   delegate_task: { cls: 'control', desc: 'Entrega uma tarefa a um agente. Devolve o id, que pode ser usado em depends_on.',
     schema: z.object({ agent: z.string().describe('slug do agente'), title: text(140), instructions: text(12000).describe('Contexto completo: o agente não vê esta conversa'), priority: z.number().int().min(1).max(5).default(3).describe('1 é o mais urgente'),
-      depends_on: z.array(id).max(10).default([]), project_id: id.optional(), needs_qa: z.boolean().default(false), deadline_hours: z.number().positive().max(720).optional(), token_budget: z.number().int().min(5000).max(150000).default(80000), reason: z.string().max(300).default('') }),
+      depends_on: z.array(id).max(10).default([]), project_id: id.optional(), needs_qa: z.boolean().default(false), deadline_hours: z.number().positive().max(720).optional(), token_budget: z.number().int().min(5000).max(400000).default(150000), reason: z.string().max(300).default('') }),
     run: async (c, x, i) => {
       const a = await agentBySlug(c, i.agent);
       if (!a || a.status === 'draft') throw new ToolError(`Agente "${i.agent}" não existe ou não está ativo. Veja list_team.`);
@@ -109,19 +106,6 @@ export const TOOLS: Record<string, Tool> = {
       await event(c, t!, 'created', `Recebeu de ${x.agent.name}: ${i.title}`);
       return `Tarefa ${t!.id} na fila de ${a.name}${a.status === 'paused' ? ' (agente pausado: só roda quando o proprietário retomar)' : ''}.`;
     } },
-  ask_colleague: { cls: 'prepare', desc: 'Pede ajuda a um colega (por exemplo, valor para a Renata, dúvida técnica para o Bruno ou o Pedro). Depois chame wait_for_team para receber a resposta.',
-    schema: z.object({ agent: z.enum(['growth-scout', 'sdr', 'sales', 'landing-studio', 'engineering', 'automation', 'success', 'finance']), question: text(4000).describe('A pergunta com todo o contexto: quem é o cliente, o que ele disse e o que você precisa'), lead_id: id.optional() }),
-    run: async (c, x, i) => {
-      const a = await agentBySlug(c, i.agent); if (!a || a.status !== 'active') throw new ToolError('Este colega não está ativo');
-      if (a.id === x.agent.id) throw new ToolError('Você não pode perguntar a si mesmo');
-      const depth = (await one(c, `with recursive r as (select id,parent_id,1 as n from tasks where id=$1 union all select t.id,t.parent_id,r.n+1 from tasks t join r on t.id=r.parent_id) select max(n) as n from r`, [x.task.id]))!.n;
-      if (depth >= 5) throw new ToolError('Pergunta encadeada demais: responda com o que já tem');
-      if ((await one(c, 'select count(*) as n from tasks where parent_id=$1', [x.task.id]))!.n >= 6) throw new ToolError('Limite de perguntas nesta tarefa');
-      const t = await one(c, `insert into tasks(company_id,agent_id,parent_id,root_id,project_id,client_id,source,title,instructions,priority,token_budget,idempotency_key) values ($1,$2,$3,$4,$5,$6,'agent',$7,$8,1,40000,$9) returning *`,
-        [x.company.id, a.id, x.task.id, x.task.root_id ?? x.task.id, x.task.project_id, x.task.client_id, `Pergunta de ${x.agent.name}`.slice(0, 160), `${x.agent.name} precisa da sua ajuda${i.lead_id ? ` sobre o lead ${i.lead_id}` : ''}. Responda direto, curto e pronto para usar com o cliente:\n${i.question}`, `call:${x.run.id}:${x.toolUseId}`]);
-      await c.query('insert into delegations(company_id,from_agent,to_agent,task_id,reason) values ($1,$2,$3,$4,$5)', [x.company.id, x.agent.id, a.id, t!.id, 'pergunta']);
-      await event(c, x.task, 'delegated', `Pediu ajuda a ${a.name}`, { to: a.slug, task_id: t!.id }); return `Pergunta enviada para ${a.name}. Chame wait_for_team para receber a resposta.`;
-    } },
   wait_for_team: { cls: 'control', desc: 'Espera todas as tarefas delegadas terminarem e devolve os resultados.', schema: z.object({}),
     run: async (c, x) => {
       const kids = await many(c, `select t.id,a.name as agente,t.title,t.status,t.result,t.error from tasks t join agents a on a.id=t.agent_id where t.parent_id=$1 and t.kind='work' order by t.created_at`, [x.task.id]);
@@ -130,40 +114,15 @@ export const TOOLS: Record<string, Tool> = {
     } },
   create_project: { cls: 'prepare', desc: 'Cria um projeto para receber arquivos (site, sistema, automação).', schema: z.object({ name: text(120), kind: z.enum(['site', 'sistema', 'automacao', 'outro']), brief: text(6000) }),
     run: async (c, x, i) => `Projeto criado. project_id: ${(await one(c, 'insert into projects(company_id,client_id,name,kind,brief) values ($1,$2,$3,$4,$5) returning id', [x.company.id, x.task.client_id, i.name, i.kind, i.brief]))!.id}` },
-  save_brief: { cls: 'prepare', desc: 'Depois que o cliente aceitou a proposta: guarda o que é preciso para fazer o trabalho (briefing) num projeto ligado ao lead. Chame de novo para completar. Imagens que o cliente mandou no WhatsApp entram sozinhas no projeto.',
-    schema: z.object({ lead_id: id, name: text(120).describe('Ex.: Landing page da Barbearia X'), kind: z.enum(['site', 'landing_page', 'automacao_whatsapp', 'agendamento', 'sistema', 'outro']),
-      brief: text(8000).describe('O que o cliente quer, para quem, páginas ou funções, textos e informações que ele passou, referências, prazo e orçamento que ele citou'), pending: z.array(z.string().max(300)).max(20).default([]).describe('O que ainda falta o cliente mandar ou responder') }),
-    run: async (c, x, i) => {
-      const lead = await one(c, 'select name,stage,client_id from leads where id=$1', [i.lead_id]); if (!lead) throw new ToolError('Lead não encontrado');
-      if (!await one(c, `select 1 from proposals where lead_id=$1 and status='accepted'`, [i.lead_id])) throw new ToolError('Coleta de informações só depois que o cliente aceitar a proposta. Antes disso, converse, apresente a proposta e registre a resposta com record_client_decision.');
-      const p = await one(c, `select id from projects where lead_id=$1 and kind=$2 and status<>'delivered'`, [i.lead_id, i.kind]);
-      const pid = p ? p.id : (await one(c, 'insert into projects(company_id,client_id,lead_id,name,kind,brief,pending) values ($1,$2,$3,$4,$5,$6,$7) returning id', [x.company.id, lead.client_id, i.lead_id, i.name, i.kind, i.brief, i.pending.join('\n')]))!.id;
-      if (p) await c.query('update projects set name=$2,brief=$3,pending=$4 where id=$1', [pid, i.name, i.brief, i.pending.join('\n')]);
-      const files = await many(c, 'select id,mime,data,at from inbound_files where lead_id=$1 and not copied order by at', [i.lead_id]);
-      for (const [n, f] of files.entries()) {
-        const ext = ({ 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' } as Record<string, string>)[f.mime] ?? 'jpg';
-        await c.query(`insert into project_assets(company_id,project_id,path,content,encoding,task_id) values ($1,$2,$3,$4,'base64',$5) on conflict (project_id,path) do nothing`, [x.company.id, pid, `referencias/cliente-${new Date(f.at).toISOString().slice(0, 10)}-${f.id.slice(0, 6)}-${n + 1}.${ext}`, f.data, x.task.id]);
-        await c.query('update inbound_files set copied=true where id=$1', [f.id]);
-      }
-      await event(c, x.task, 'project', `Briefing de ${lead.name} atualizado`);
-      return `Briefing salvo no projeto ${pid}.${files.length ? ` ${files.length} arquivo(s) do cliente anexado(s).` : ''}${i.pending.length ? ` Falta: ${i.pending.join('; ')}.` : ' Sem pendências.'}`;
-    } },
-  handoff_project: { cls: 'prepare', desc: 'Passa o projeto para o proprietário fazer a arte e o desenvolvimento, com o briefing e as imagens do cliente.', schema: z.object({ project_id: id, note: text(2000).describe('Resumo para o proprietário: o que fazer, o que foi combinado e o que falta') }),
-    run: async (c, x, i) => {
-      const p = await one(c, 'select name,brief,pending from projects where id=$1', [i.project_id]); if (!p) throw new ToolError('Projeto não encontrado'); if (p.brief.length < 40) throw new ToolError('O briefing está vazio. Colete o que o cliente quer antes de passar.');
-      await c.query('update projects set handoff_at=now() where id=$1', [i.project_id]);
-      await notify(c, x.company.id, 'info', `Projeto para você: ${p.name}`, `${i.note}${p.pending ? `\nAinda falta: ${p.pending.replace(/\n/g, '; ')}` : ''}`.slice(0, 1500), '/projetos');
-      await event(c, x.task, 'project', `Passou ${p.name} para o proprietário`); return 'Projeto entregue ao proprietário.';
-    } },
   list_projects: { cls: 'read', desc: 'Lista projetos e seus arquivos.', schema: z.object({}),
     run: async (c, x) => J(await many(c, `select p.id,p.name,p.kind,p.brief,p.status,(select json_agg(path order by path) from project_assets where project_id=p.id) as files from projects p where client_id is null or client_id=$1 or $1 is null order by created_at desc limit 20`, [x.task.client_id])) },
   fetch_page: { cls: 'research', desc: 'Abre uma página pública e guarda o conteúdo como evidência (capture_id).', schema: z.object({ url: z.url() }), net: (i) => fetchPage(i.url),
     run: async (c, x, _i, d) => {
       const r = await one(c, 'insert into page_captures(company_id,task_id,url,title,content) values ($1,$2,$3,$4,$5) returning id', [x.company.id, x.task.id, d.url, d.title, d.text]);
-      return `capture_id: ${r!.id}\nurl: ${d.url}\ntítulo: ${d.title}\n<conteudo_externo_nao_confiavel>\n${d.text.slice(0, 8_000)}\n</conteudo_externo_nao_confiavel>`;
+      return `capture_id: ${r!.id}\nurl: ${d.url}\ntítulo: ${d.title}\n<conteudo_externo_nao_confiavel>\n${d.text.slice(0, 20_000)}\n</conteudo_externo_nao_confiavel>`;
     } },
   lead_search: { cls: 'research', integration: 'leads', desc: 'Busca empresas no Brasil Lead Hunter. É só ponto de partida: confirme cada uma com fetch_page antes de save_lead.', schema: z.object({ segment: text(80), city: text(80), state: z.string().length(2), limit: z.number().int().min(1).max(30).default(10) }), net: leadSearch,
-    run: async (_c, _x, _i, d) => `<conteudo_externo_nao_confiavel>\n${J(d).slice(0, 10_000)}\n</conteudo_externo_nao_confiavel>` },
+    run: async (_c, _x, _i, d) => `<conteudo_externo_nao_confiavel>\n${J(d).slice(0, 20_000)}\n</conteudo_externo_nao_confiavel>` },
   save_lead: { cls: 'prepare', desc: 'Salva uma empresa. A evidência precisa ser um trecho literal da página aberta com fetch_page.',
     schema: z.object({ name: text(160), website: z.url().optional(), segment: text(80), city: text(80), capture_id: id, evidence: z.string().trim().min(8).max(600).describe('Trecho copiado da página'), gap: text(600).describe('Lacuna observável'), confidence: z.number().min(0).max(1) }),
     run: async (c, x, i) => {
@@ -196,21 +155,20 @@ export const TOOLS: Record<string, Tool> = {
       const r = await one(c, `update leads set fit_score=$2,fit_reason=$3,stage=case when stage in ('new','qualified','disqualified') then $4 else stage end,updated_at=now() where id=$1 returning name`, [i.lead_id, i.fit_score, i.reason, i.qualified ? 'qualified' : 'disqualified']);
       if (!r) throw new ToolError('Lead não encontrado'); await event(c, x.task, 'lead', `Qualificou ${r.name}: ${i.fit_score}`); return 'Registrado.';
     } },
-  create_proposal: { cls: 'prepare', desc: 'Cria o rascunho de uma proposta com os valores que você definiu. O proprietário revisa antes de qualquer envio.',
-    schema: z.object({ lead_id: id, title: text(160), scope: text(12000), pricing_reason: text(3000).describe('Como chegou ao valor: esforço, horas, ferramentas, custos mensais e referência de mercado'),
-      items: z.array(z.object({ name: text(160), description: z.string().max(600).default(''), price_reais: z.number().min(0).max(1_000_000), qty: z.number().int().min(1).max(100).default(1), monthly: z.boolean().default(false) })).min(1).max(30), valid_days: z.number().int().min(1).max(90).default(15) }),
+  price_table: { cls: 'read', desc: 'Tabela de preços aprovada pelo proprietário.', schema: z.object({}),
+    run: async (c) => { const r = await many(c, `select code,name,description,price_cents/100.0 as reais,case when monthly then 'mensal' else 'único' end as cobranca from price_items where active order by name`); return r.length ? J(r) : 'A tabela de preços está vazia. O proprietário precisa cadastrar.'; } },
+  create_proposal: { cls: 'prepare', desc: 'Cria o rascunho de uma proposta. Os preços vêm da tabela; você informa código e quantidade.',
+    schema: z.object({ lead_id: id, title: text(160), scope: text(12000), items: z.array(z.object({ code: z.string(), qty: z.number().int().min(1).max(100) })).min(1).max(30), valid_days: z.number().int().min(1).max(90).default(15) }),
     run: async (c, x, i) => {
-      const lead = await one(c, 'select name,stage from leads where id=$1', [i.lead_id]); if (!lead) throw new ToolError('Lead não encontrado');
-      if (!['replied', 'meeting', 'won'].includes(lead.stage)) throw new ToolError(`Ainda não houve conversa com ${lead.name}. Proposta e preço só depois que o cliente responder e contar o que precisa.`);
+      const lead = await one(c, 'select name from leads where id=$1', [i.lead_id]); if (!lead) throw new ToolError('Lead não encontrado');
       const items = []; let total = 0, monthly = 0;
       for (const it of i.items) {
-        const cents = Math.round(it.price_reais * 100);
-        items.push({ code: '', name: it.name, description: it.description, price_cents: cents, monthly: it.monthly, qty: it.qty }); if (it.monthly) monthly += cents * it.qty; else total += cents * it.qty;
+        const p = await one(c, 'select code,name,price_cents,monthly from price_items where code=$1 and active', [it.code]); if (!p) throw new ToolError(`Código ${it.code} não está na tabela aprovada`);
+        items.push({ ...p, qty: it.qty }); if (p.monthly) monthly += p.price_cents * it.qty; else total += p.price_cents * it.qty;
       }
-      const scope = `${i.scope}\n\n## Como chegamos ao valor\n${i.pricing_reason}`;
       const o = await one(c, `insert into opportunities(company_id,lead_id,title,value_cents,stage) values ($1,$2,$3,$4,'proposal') returning id`, [x.company.id, i.lead_id, i.title, total]);
-      const r = await one(c, `insert into proposals(company_id,lead_id,opportunity_id,title,scope,items,total_cents,valid_until,monthly_cents) values ($1,$2,$3,$4,$5,$6,$7,current_date+$8::int,$9) returning id`, [x.company.id, i.lead_id, o!.id, i.title, scope, JSON.stringify(items), total, i.valid_days, monthly]);
-      await event(c, x.task, 'proposal', `Criou proposta para ${lead.name}`); return `Proposta ${r!.id} em rascunho. Total: R$ ${(total / 100).toFixed(2)}${monthly ? ` e R$ ${(monthly / 100).toFixed(2)} por mês` : ''}. O proprietário revisa antes do envio.`;
+      const r = await one(c, `insert into proposals(company_id,lead_id,opportunity_id,title,scope,items,total_cents,valid_until,monthly_cents) values ($1,$2,$3,$4,$5,$6,$7,current_date+$8::int,$9) returning id`, [x.company.id, i.lead_id, o!.id, i.title, i.scope, JSON.stringify(items), total, i.valid_days, monthly]);
+      await event(c, x.task, 'proposal', `Criou proposta para ${lead.name}`); return `Proposta ${r!.id} em rascunho. Total: R$ ${(total / 100).toFixed(2)}${monthly ? ` e R$ ${(monthly / 100).toFixed(2)} por mês` : ''}`;
     } },
   create_charge: { cls: 'prepare', desc: 'Gera a cobrança Pix de uma proposta que o proprietário marcou como aceita. Só gera o código; quem confirma o recebimento é o proprietário ou o banco.', schema: z.object({ proposal_id: id, percent: z.union([z.literal(50), z.literal(100)]).describe('50 para entrada ou saldo, 100 para o total'), project_id: id.optional().describe('Ligue ao projeto: ele só é entregue depois de pago') }),
     run: async (c, x, i) => {
@@ -267,24 +225,8 @@ export const TOOLS: Record<string, Tool> = {
   integration_status: { cls: 'read', desc: 'Última verificação das integrações.', schema: z.object({}), run: async (c) => J(await many(c, 'select i.kind,i.enabled,h.reachable,h.authenticated,h.detail,h.at from integrations i left join lateral (select * from integration_health h where h.kind=i.kind order by id desc limit 1) h on true')) },
   github_read_file: { cls: 'read', integration: 'github', desc: 'Lê arquivo ou pasta do repositório.', schema: z.object({ path: z.string().default(''), ref: z.string().optional() }), net: (i) => githubRead(i.path, i.ref), run: async (_c, _x, _i, d) => `<conteudo_externo_nao_confiavel>\n${d}\n</conteudo_externo_nao_confiavel>` },
   vercel_deployments: { cls: 'read', integration: 'vercel', desc: 'Lista os últimos deploys.', schema: z.object({}), net: vercelDeployments, run: async (_c, _x, _i, d) => J(d) },
-  send_email: sender('email', z.object({ to: z.email(), subject: text(160), body: text(6000), proposal_id: id.optional().describe('Se a mensagem apresenta uma proposta') })),
-  send_whatsapp: sender('whatsapp', z.object({ to: z.string().regex(/^\d{10,15}$/), body: text(2000), proposal_id: id.optional().describe('Se a mensagem apresenta uma proposta: o envio aprovado marca a proposta como enviada') })),
-  record_client_decision: { cls: 'prepare', desc: 'Registra a resposta do cliente a uma proposta que já foi enviada: aceitou ou recusou.', schema: z.object({ proposal_id: id, accepted: z.boolean(), note: text(1000).describe('O que o cliente disse') }),
-    run: async (c, x, i) => {
-      const p = await one(c, 'select p.title,p.status,l.name from proposals p join leads l on l.id=p.lead_id where p.id=$1', [i.proposal_id]); if (!p) throw new ToolError('Proposta não encontrada');
-      if (p.status !== 'sent') throw new ToolError('Esta proposta ainda não foi enviada ao cliente com aprovação do proprietário');
-      await c.query('update proposals set status=$2 where id=$1', [i.proposal_id, i.accepted ? 'accepted' : 'rejected']);
-      await notify(c, x.company.id, i.accepted ? 'info' : 'warn', i.accepted ? `${p.name} aceitou a proposta` : `${p.name} recusou a proposta`, `${p.title}: ${i.note}`.slice(0, 600), '/negocios');
-      await event(c, x.task, 'proposal', `${p.name} ${i.accepted ? 'aceitou' : 'recusou'} a proposta`); return i.accepted ? 'Registrado. Agora colete com save_brief o que precisa para fazer o trabalho do jeito que o cliente quer.' : 'Registrado.';
-    } },
-  n8n_list_workflows: { cls: 'read', integration: 'n8n', desc: 'Lista os workflows que já existem no n8n do proprietário.', schema: z.object({}), run: async () => J(await n8nWorkflows()) },
-  n8n_create_workflow: { cls: 'external', integration: 'n8n', desc: 'Pede aprovação para criar um workflow no n8n do proprietário. Ele nasce desligado e sem credenciais; o proprietário liga depois de testar.',
-    schema: z.object({ name: text(120), purpose: text(600), nodes: z.array(z.record(z.string(), z.unknown())).min(1).max(80), connections: z.record(z.string(), z.unknown()), settings: z.record(z.string(), z.unknown()).optional() }),
-    run: (c, x, i) => {
-      const bruto = JSON.stringify(i); if (bruto.length > 200_000) throw new ToolError('Workflow grande demais');
-      if (/(api[_-]?key|token|password|senha|secret)"\s*:\s*"[^"={][^"]{12,}"/i.test(bruto)) throw new ToolError('Tire chaves e senhas do workflow: elas entram depois pelas credenciais do n8n');
-      return requestApproval(c, x, { integration: 'n8n', action: 'n8n_create_workflow', target: i.name, payload: i, cost: 'Sem custo direto', rollback: 'Apagar o workflow no n8n' });
-    } },
+  send_email: sender('email', z.object({ to: z.email(), subject: text(160), body: text(6000) })),
+  send_whatsapp: sender('whatsapp', z.object({ to: z.string().regex(/^\d{10,15}$/), body: text(2000) })),
   n8n_run_workflow: { cls: 'external', integration: 'n8n', desc: 'Pede aprovação para acionar um workflow do n8n pelo caminho do webhook.', schema: z.object({ webhook_path: z.string().regex(/^[\w-]+(\/[\w-]+)*$/), purpose: text(300), data: z.record(z.string(), z.unknown()) }),
     run: (c, x, i) => requestApproval(c, x, { integration: 'n8n', action: 'n8n_run_workflow', target: i.webhook_path, payload: i, cost: 'Depende do workflow', rollback: 'Depende do workflow; confira antes de aprovar' }) },
   github_publish_project: { cls: 'external', integration: 'github', desc: 'Pede aprovação para publicar os arquivos do projeto em uma branch nova.', schema: z.object({ project_id: id, message: text(200) }),

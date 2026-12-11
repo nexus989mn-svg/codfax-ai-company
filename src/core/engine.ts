@@ -67,27 +67,14 @@ export async function cancelTree(c: Db, taskId: string, why: string) {
 /** Erro de orçamento sai antes de gastar. Retorna null se há saldo para a próxima chamada. */
 async function overBudget(c: Db, company: Row, t: Row, next: number) {
   for (const b of await many(c, 'select * from budgets where agent_id is null or agent_id=$1', [t.agent_id])) {
-    const s = (await one(c, `select coalesce(sum(cost_usd),0) as n, coalesce(sum(input_tokens+output_tokens+cache_read+cache_write),0)::bigint as tk from usage_records where ($1::uuid is null or agent_id=$1) and at >= date_trunc($2, now() at time zone $3) at time zone $3`, [b.agent_id, b.period, company.timezone]))!;
-    const quando = `${b.period === 'day' ? 'diário' : 'mensal'}${b.agent_id ? ' do agente' : ''}`;
-    if (b.limit_usd != null && Number(s.n) + next > Number(b.limit_usd)) return `Orçamento ${quando} de US$ ${Number(b.limit_usd).toFixed(2)} atingido (gasto: US$ ${Number(s.n).toFixed(2)})`;
-    if (b.limit_tokens != null && Number(s.tk) >= Number(b.limit_tokens)) return `Limite ${quando} de ${Number(b.limit_tokens).toLocaleString('pt-BR')} tokens atingido (usados: ${Number(s.tk).toLocaleString('pt-BR')})`;
+    const s = (await one(c, `select coalesce(sum(cost_usd),0) as n from usage_records where ($1::uuid is null or agent_id=$1) and at >= date_trunc($2, now() at time zone $3) at time zone $3`, [b.agent_id, b.period, company.timezone]))!.n;
+    if (s + next > b.limit_usd) return `Orçamento ${b.period === 'day' ? 'diário' : 'mensal'}${b.agent_id ? ' do agente' : ''} de US$ ${b.limit_usd.toFixed(2)} atingido (gasto: US$ ${s.toFixed(2)})`;
   }
   return null;
 }
 const blockTask = (c: Db, t: Row, code: string, msg: string) => settle(c, t, 'blocked', { error: msg, code })
   .then(() => event(c, t, 'blocked', msg)).then(() => notify(c, t.company_id, 'warn', 'Tarefa bloqueada', msg, `/missoes?t=${t.root_id ?? t.id}`));
 
-/** Cada chamada reenviaria a conversa inteira. Resultados antigos de ferramentas vão encurtados:
- *  o que importa já foi salvo (leads, capturas, arquivos) e o agente ainda vê o começo de cada um. */
-export function compact(msgs: Msg[], keep = 2, max = 700): Msg[] {
-  let seen = 0; const out: Msg[] = [];
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    const m = msgs[i]!; const tool = m.role === 'user' && Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result');
-    if (tool && seen++ >= keep) out.unshift({ ...m, content: m.content.map((b) => b.type === 'tool_result' && typeof b.content === 'string' && b.content.length > max ? { ...b, content: `${b.content.slice(0, max)}\n[resultado antigo encurtado para economizar tokens; o que importava já foi salvo]` } : b) });
-    else out.unshift(m);
-  }
-  return out;
-}
 export async function processTask(t: Row, worker: string, stop: AbortSignal, drain?: AbortSignal): Promise<void> {
   const tn = <T>(fn: (c: Db) => Promise<T>) => tenant(t.company_id, fn);
   const inTx = <T>(fn: (c: Db) => Promise<T>) => tn(async (c) => { await guard(c, t, worker); return fn(c); });
@@ -156,30 +143,17 @@ export async function processTask(t: Row, worker: string, stop: AbortSignal, dra
       // próxima chamada ao modelo
       if (run.steps >= agent.max_steps) return await inTx((c) => fail(c, t, `Limite de ${agent.max_steps} passos atingido`));
       if (Date.now() - started > agent.timeout_s * 1000) return await inTx((c) => fail(c, t, `Tempo máximo de ${agent.timeout_s}s de trabalho atingido`));
-      // A tarefa não trava no limite: a Luna libera mais tokens até 3 vezes; só depois o agente é obrigado a fechar.
-      if (t.tokens_used >= t.token_budget && t.extensions < 3) {
-        const mais = Math.max(40000, Math.round(t.token_budget / (t.extensions + 1)));
-        t.token_budget += mais; t.extensions++;
-        await inTx(async (c) => { await c.query('update tasks set token_budget=$2,extensions=$3 where id=$1', [t.id, t.token_budget, t.extensions]); await event(c, t, 'tokens', `A Luna liberou mais ${mais.toLocaleString('pt-BR')} tokens para terminar (${t.extensions} de 3)`); });
-      }
-      const fecho = t.extensions >= 3 && t.tokens_used >= t.token_budget * 0.75;
-      if (t.extensions >= 3 && t.tokens_used >= t.token_budget * 1.3) {
-        if (t.kind === 'qa') return await inTx((c) => blockTask(c, t, 'tokens', `Limite de ${t.token_budget} tokens da revisão atingido`));
-        const ultimo = [...msgs].reverse().find((m) => m.role === 'assistant')?.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
-        return await inTx(async (c) => { await event(c, t, 'tokens', 'Entregue para a Luna continuar'); await complete(c, t, agent, { summary: 'Parte feita; a Luna precisa mandar continuar.', result: ultimo || 'O agente não escreveu um resultado antes do limite. O que ele salvou (leads, arquivos, propostas) continua guardado.', evidence: [], limitations: [`INCOMPLETA: parou no limite de ${t.token_budget} tokens. Continue de onde parou.`] }); });
-      }
+      if (t.tokens_used >= t.token_budget) return await inTx((c) => blockTask(c, t, 'tokens', `Limite de ${t.token_budget} tokens da tarefa atingido`));
       const sys = systemPrompt({ name: agent.name, mission: agent.mission, prompt: version.prompt }, { name: company.name, profile: company.profile, mode: company.mode }, new Date().toLocaleDateString('pt-BR', { timeZone: company.timezone, dateStyle: 'full' }));
-      const tools = toolSpecs(fecho ? version.tools.filter((n: string) => ['finish', 'submit_verdict'].includes(n)) : version.tools, company.mode);
-      const envio = compact(msgs);
-      if (fecho) { const u = envio.at(-1)!; const aviso = { type: 'text' as const, text: 'Os tokens desta tarefa estão acabando. Conclua agora com finish: entregue o que já fez e liste em limitations exatamente o que falta, para a Luna mandar continuar.' }; if (u.role === 'user') envio[envio.length - 1] = { ...u, content: [...u.content, aviso] }; else envio.push({ role: 'user', content: [aviso] }); }
+      const tools = toolSpecs(version.tools, company.mode);
       const no = await inTx(async (c) => {
         // reserva sob trava: agentes em paralelo não estouram o limite juntos
         await c.query('select pg_advisory_xact_lock(hashtextextended($1,9))', [t.company_id]);
         const others = (await one(c, `select count(*) as n from tasks where status='working' and lease_until>now() and id<>$1`, [t.id]))!.n;
-        const w = worstCase(sys, envio, tools); return overBudget(c, company, t, w * (1 + others));
+        const w = worstCase(sys, msgs, tools); return overBudget(c, company, t, w * (1 + others));
       });
       if (no) return await inTx((c) => blockTask(c, t, 'budget', no));
-      const r = await callModel(sys, envio, tools, signal);
+      const r = await callModel(sys, msgs, tools, signal);
       const usd = cost(r.model, r.usage); const used = r.usage.input + r.usage.output + r.usage.cacheWrite;
       if (run.last_stop === 'pause_turn' && last.role === 'assistant') last.content.push(...r.content); else msgs.push({ role: 'assistant', content: r.content.length ? r.content : [{ type: 'text', text: '(sem resposta)' }] });
       run.last_stop = r.stop; run.steps++; t.tokens_used += used; t.attempts = 0;
@@ -287,7 +261,6 @@ export async function runApproved(): Promise<boolean> {
     await audit(c, a.company_id, 'engine', `external_${status}`, a.target, { approval: a.id, action: a.action, result: text.slice(0, 300) });
     const t = (await one(c, 'select * from tasks where id=$1', [a.task_id]))!;
     await event(c, t, `external_${status}`, status === 'executed' ? `Executou ${a.action} em ${a.target}` : `${a.action} em ${a.target}: ${text}`);
-    if (status === 'executed' && a.action.startsWith('send_') && a.payload?.proposal_id) await c.query(`update proposals set status='sent' where id=$1 and status in ('draft','approved')`, [a.payload.proposal_id]);
     if (status === 'executed' && a.action.startsWith('send_')) await c.query(`update leads set stage='contacted',updated_at=now() where stage in ('new','qualified') and id in (select lead_id from contacts where channel=$1 and address=$2)`, [a.integration, a.target]);
     if (status === 'uncertain') await notify(c, a.company_id, 'critical', 'Confira uma ação externa', `Não há certeza se ${a.action} em ${a.target} foi concluída. Ela não será repetida sozinha.`, '/aprovacoes');
     await answer(c, a, status === 'executed' ? 'done' : 'error', status === 'uncertain' ? `Resultado incerto. Não repita. Detalhe: ${text}` : text);

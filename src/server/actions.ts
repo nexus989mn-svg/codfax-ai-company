@@ -39,7 +39,7 @@ export const ACTIONS: Record<string, Action> = {
     if (k.status === 'failed' && parent && ['completed', 'failed', 'cancelled'].includes(parent.status)) throw new HttpError(409, 'A missão já terminou. Envie uma nova ordem.');
     const r = await one(c, 'select * from agent_runs where task_id=$1', [k.id]);
     if (r) { const m = r.messages as Row[]; while (m.length > 1 && m.at(-1)!.role === 'assistant' && !m.at(-1)!.content.some((b: Row) => b.type === 'tool_use')) m.pop(); await c.query(`update agent_runs set status='running',messages=$2,steps=0,nudges=0,active_ms=0 where id=$1`, [r.id, JSON.stringify(m)]); }
-    await c.query(`update tasks set status='queued',attempts=0,error=null,block_code=null,run_after=now(),finished_at=null,qa_rounds=0,token_budget=greatest(token_budget,tokens_used+50000) where id=$1`, [k.id]);
+    await c.query(`update tasks set status='queued',attempts=0,error=null,block_code=null,run_after=now(),finished_at=null,qa_rounds=0,token_budget=greatest(token_budget,tokens_used+100000) where id=$1`, [k.id]);
     await event(c, k, 'queued', `Retomada por ${s.name}`);
   } },
   decide_approval: { role: 'admin', schema: z.object({ id, approve: z.boolean(), hash: z.string(), note: o(1000) }), run: async (c, s, i) => {
@@ -81,8 +81,8 @@ export const ACTIONS: Record<string, Action> = {
     await c.query(`update agent_versions set status='retired' where id=$1`, [v.id]);
     await c.query(`insert into agent_versions(company_id,agent_id,version,prompt,tools,status,notes,created_by) values ($1,$2,(select max(version)+1 from agent_versions where agent_id=$2),$3,$4,'active',$5,$6)`, [s.companyId, i.id, i.prompt, [...new Set([...i.tools, ...keep, ...(v.tools.includes('finish') ? ['finish'] : [])])], i.notes, s.email]);
   } },
-  set_budget: { role: 'owner', schema: z.object({ agent_id: id.nullish(), period: z.enum(['day', 'month']), limit_usd: z.number().min(0).max(100000).nullish(), limit_tokens: z.number().int().min(0).max(10_000_000_000).nullish() }).refine((i) => i.limit_usd != null || i.limit_tokens != null, 'Informe um limite em dólares ou em tokens'), run: async (c, s, i) => {
-    await c.query(`delete from budgets where period=$1 and agent_id is not distinct from $2`, [i.period, i.agent_id ?? null]); await c.query('insert into budgets(company_id,agent_id,period,limit_usd,limit_tokens) values ($1,$2,$3,$4,$5)', [s.companyId, i.agent_id ?? null, i.period, i.limit_usd ?? null, i.limit_tokens ?? null]);
+  set_budget: { role: 'owner', schema: z.object({ agent_id: id.nullish(), period: z.enum(['day', 'month']), limit_usd: z.number().min(0).max(100000) }), run: async (c, s, i) => {
+    await c.query(`delete from budgets where period=$1 and agent_id is not distinct from $2`, [i.period, i.agent_id ?? null]); await c.query('insert into budgets(company_id,agent_id,period,limit_usd) values ($1,$2,$3,$4)', [s.companyId, i.agent_id ?? null, i.period, i.limit_usd]);
   } },
   toggle_integration: { role: 'admin', schema: z.object({ kind: z.enum(INTEGRATIONS.map((i) => i.kind) as [string]), enabled: z.boolean() }), run: (c, _s, i) => upd(c, 'update integrations set enabled=$2,updated_at=now() where kind=$1', [i.kind, i.enabled]) },
   check_integration: { role: 'admin', schema: z.object({ kind: z.enum(INTEGRATIONS.map((i) => i.kind) as [string]) }), pre: async (i) => ({ ...i, h: await health(i.kind) }), run: async (c, s, i) => {
@@ -94,7 +94,7 @@ export const ACTIONS: Record<string, Action> = {
   } },
   delete_memory: { role: 'admin', schema: z.object({ id }), run: (c, _s, i) => upd(c, 'delete from memories where id=$1', [i.id]) },
   save_client: { role: 'operator', schema: z.object({ name: t(160), notes: o(4000) }), run: (c, s, i) => one(c, 'insert into clients(company_id,name,notes) values ($1,$2,$3) returning id', [s.companyId, i.name, i.notes]) },
-  save_project: { role: 'operator', schema: z.object({ name: t(120), kind: z.enum(['site', 'landing_page', 'automacao_whatsapp', 'agendamento', 'sistema', 'automacao', 'outro']), brief: o(6000), client_id: id.nullish() }), run: (c, s, i) => one(c, 'insert into projects(company_id,name,kind,brief,client_id) values ($1,$2,$3,$4,$5) returning id', [s.companyId, i.name, i.kind, i.brief, i.client_id ?? null]) },
+  save_project: { role: 'operator', schema: z.object({ name: t(120), kind: z.enum(['site', 'sistema', 'automacao', 'outro']), brief: o(6000), client_id: id.nullish() }), run: (c, s, i) => one(c, 'insert into projects(company_id,name,kind,brief,client_id) values ($1,$2,$3,$4,$5) returning id', [s.companyId, i.name, i.kind, i.brief, i.client_id ?? null]) },
   preview_link: { role: 'viewer', schema: z.object({ id }), run: async (c, s, i) => {
     must<Row>(await one(c, `select 1 from project_assets where project_id=$1 and path='index.html'`, [i.id]), 'O projeto ainda não tem index.html'); const tok = randomBytes(24).toString('base64url');
     await c.query('delete from preview_links where expires_at<now()'); await c.query(`insert into preview_links(token_hash,company_id,project_id,expires_at) values ($1,$2,$3,now()+interval '2 hours')`, [createHash('sha256').update(tok).digest('hex'), s.companyId, i.id]); return { url: `/preview/${tok}/index.html` };

@@ -10,8 +10,6 @@ import { act } from '../src/server/actions';
 import { query } from '../src/server/queries';
 import { login, session, type Session } from '../src/server/auth';
 import { fetchPage, isPublicIp, toText } from '../src/core/web';
-import { contactGuard } from '../src/core/tools';
-import { compact } from '../src/core/engine';
 import { checkSite } from '../src/core/site-check';
 
 let llm: Awaited<ReturnType<typeof modelServer>>; let s: Session; let w: ReturnType<typeof worker> | null = null; let n = 0;
@@ -29,7 +27,7 @@ beforeEach(async () => { await pool().query('delete from codfax.security_events'
 afterEach(async () => { await w?.stop(); w = null; await pool().query(`update codfax.tasks set status='cancelled' where status not in ('completed','failed','cancelled')`); });
 afterAll(async () => { await llm.close(); hook.close(); await closePool(); });
 
-const n8nBrain: Brain = ({ agent, turn, last }) => agent === 'Sofia'
+const n8nBrain: Brain = ({ agent, turn, last }) => agent === 'Marketing'
   ? (turn === 0 ? calls(tool('n8n_run_workflow', { webhook_path: 'teste', purpose: 'validar', data: { oi: 1 } })) : done('retorno', JSON.stringify(last.content)))
   : turn === 0 ? calls(tool('delegate_task', { agent: 'marketing', title: 'Publicar', instructions: 'Acione o workflow' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('fim', JSON.stringify(last.content));
 const external = async () => { await act(s, 'set_mode', { mode: 'approved_execution' }); for (const kind of ['n8n', 'email']) await act(s, 'toggle_integration', { kind, enabled: true }); };
@@ -44,8 +42,8 @@ describe('LUNA', () => {
         if (turn === 1) return calls(tool('delegate_task', { agent: 'marketing', title: 'Plano', instructions: 'Planeje', needs_qa: true, depends_on: [/Tarefa ([\da-f-]{36})/.exec(last.content[0].content)![1]] }));
         return turn === 2 ? calls(tool('wait_for_team', {})) : done('Consolidado', JSON.stringify(last.content));
       }
-      if (agent === 'Gustavo') return done('Sem lançamentos', 'RESULTADO-FINANCEIRO');
-      if (agent === 'Diana') return calls(tool('submit_verdict', { approved: ++qa > 1, feedback: qa > 1 ? 'Bom' : 'Falta a data' }));
+      if (agent === 'Finance Analyst') return done('Sem lançamentos', 'RESULTADO-FINANCEIRO');
+      if (agent === 'QA Sentinel') return calls(tool('submit_verdict', { approved: ++qa > 1, feedback: qa > 1 ? 'Bom' : 'Falta a data' }));
       expect(first).toContain('RESULTADO-FINANCEIRO');
       return done(messages.length > 1 ? 'v2 com data' : 'v1');
     });
@@ -87,24 +85,6 @@ describe('durabilidade', () => {
   it('dois motores não executam a mesma tarefa duas vezes', async () => {
     brain(() => ({ ...done('ok'), delay: 30 })); const before = llm.requests; const w2 = worker(); w = worker();
     const ids = await Promise.all(Array.from({ length: 8 }, (_, i) => order(s, `t${i}`))); for (const i of ids) await status(s, i, 'completed'); await w2.stop(); expect(llm.requests - before).toBe(8);
-  });
-  it('resultados antigos de ferramentas vão encurtados para o modelo, os recentes inteiros', () => {
-    const big = 'x'.repeat(5000); const r = (id: string) => ({ role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: id, content: big }] }); const a = { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'ok' }] };
-    const out = compact([{ role: 'user', content: [{ type: 'text', text: 'tarefa' }] }, a, r('1'), a, r('2'), a, r('3'), a, r('4')]);
-    const sizes = out.filter((m) => m.content[0]!.type === 'tool_result').map((m) => String((m.content[0] as unknown as { content: string }).content).length);
-    expect(sizes[0]).toBeLessThan(900); expect(sizes[1]).toBeLessThan(900); expect(sizes[2]).toBe(5000); expect(sizes[3]).toBe(5000);
-  });
-  it('no limite a Luna libera mais tokens; esgotadas as liberações o agente fecha e marca o que falta', async () => {
-    let soFinish = false;
-    brain(({ turn, tools }) => { if (tools.every((x: { name: string }) => x.name === 'finish')) { soFinish = true; return done('parcial'); } return turn < 200 ? calls(tool('list_team', {})) : done('x'); });
-    const id = await order(s, 'pesquisa longa'); await q(s, 'update tasks set token_budget=2000, extensions=2 where id=$1', [id]); w = worker();
-    await status(s, id, 'completed'); expect(soFinish).toBe(true);
-    expect((await q(s, `select 1 from task_events where task_id=$1 and message like 'A Luna liberou%'`, [id])).length).toBe(1);
-  });
-  it('limite de tokens para a equipe mesmo com IA de preço zero', async () => {
-    await act(s, 'set_budget', { period: 'day', limit_tokens: 1000, limit_usd: null }); brain(({ turn }) => turn === 0 ? calls(tool('list_team', {})) : done('ok')); w = worker();
-    const id = await order(s, 'x'); expect((await status(s, id, 'blocked')).error).toContain('tokens');
-    await act(s, 'set_budget', { period: 'day', limit_tokens: 1500000, limit_usd: 5 });
   });
   it('sem chave de IA a tarefa bloqueia com explicação e volta quando a chave chega', async () => {
     const k = process.env.ANTHROPIC_API_KEY; delete process.env.ANTHROPIC_API_KEY;
@@ -152,19 +132,9 @@ describe('controle humano', () => {
   });
   it('opt-out vale até o momento do envio', async () => {
     await external(); const l = await q1(s, `insert into leads(company_id,name,source_url,evidence) values ($1,'L','https://x.co','e') returning id`, [s.companyId]); await q(s, `insert into contacts(company_id,lead_id,channel,address,source_url) values ($1,$2,'email','c@x.co','https://x.co')`, [s.companyId, l.id]);
-    brain(({ agent, turn, last }) => agent === 'Rafael' ? (turn === 0 ? calls(tool('send_email', { to: 'c@x.co', subject: 'Oi', body: 'Olá' })) : done('r', last.content[0].content)) : turn === 0 ? calls(tool('delegate_task', { agent: 'sdr', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('f', last.content[0].content));
+    brain(({ agent, turn, last }) => agent === 'SDR' ? (turn === 0 ? calls(tool('send_email', { to: 'c@x.co', subject: 'Oi', body: 'Olá' })) : done('r', last.content[0].content)) : turn === 0 ? calls(tool('delegate_task', { agent: 'sdr', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('f', last.content[0].content));
     w = worker(); const id = await order(s, 'x'); const a = await pending(); expect(a.payload.body).toContain('SAIR'); await act(s, 'opt_out', { channel: 'email', address: 'c@x.co' }); await act(s, 'decide_approval', { id: a.id, approve: true, hash: a.payload_hash });
     expect((await status(s, id, 'completed')).result.result).toContain('não receber'); expect(hits).toHaveLength(0);
-  });
-  it('sem resposta espera 7 dias; depois que o cliente responde a conversa segue', async () => {
-    const l = await q1(s, `insert into leads(company_id,name,source_url,evidence) values ($1,'Z','https://z.co','e') returning id`, [s.companyId]);
-    await q(s, `insert into contacts(company_id,lead_id,channel,address,source_url) values ($1,$2,'whatsapp','5511988887777','https://z.co')`, [s.companyId, l.id]);
-    const t = await q1(s, `insert into tasks(company_id,agent_id,source,title,instructions,created_by,idempotency_key) values ($1,(select id from agents where slug='sdr'),'owner','x','x',null,'z1') returning id`, [s.companyId]);
-    const r = await q1(s, `insert into agent_runs(company_id,task_id,agent_id,version_id) select $1,$2,t.agent_id,v.id from tasks t join agent_versions v on v.agent_id=t.agent_id and v.status='active' where t.id=$2 returning id`, [s.companyId, t.id]);
-    await q(s, `insert into approvals(company_id,task_id,run_id,tool_use_id,agent_id,integration,action,target,payload,payload_hash,cost_note,rollback,status,expires_at,executed_at) select $1,$2,$3,'u',agent_id,'whatsapp','send_whatsapp','5511988887777','{}','h','-','-','executed',now()+interval '1 day',now()-interval '1 hour' from tasks where id=$2`, [s.companyId, t.id, r.id]);
-    expect(await tenant(s.companyId, (c) => contactGuard(c, 'whatsapp', '5511988887777'))).toContain('7 dias');
-    await q(s, `insert into inbound_messages(company_id,lead_id,channel,address,body) values ($1,$2,'whatsapp','5511988887777','Tenho interesse')`, [s.companyId, l.id]);
-    expect(await tenant(s.companyId, (c) => contactGuard(c, 'whatsapp', '5511988887777'))).toBeNull();
   });
 });
 
@@ -191,52 +161,22 @@ describe('isolamento e acesso', () => {
 });
 
 describe('produção', () => {
-  it('lead exige trecho literal de página aberta; proposta traz o valor e a conta da Vendas', async () => {
+  it('lead exige trecho literal de página aberta; proposta só usa a tabela aprovada', async () => {
     let cap = '';
     brain(({ agent, turn, last, first }) => { if (agent === 'Luna') return turn === 0 ? calls(tool('delegate_task', { agent: 'growth-scout', title: 'x', instructions: cap })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('f', last.content[0].content);
       const c = /[\da-f-]{36}/.exec(first)?.[0] ?? crypto.randomUUID(); return turn === 0 ? calls(tool('save_lead', { name: 'Inventada', segment: 'x', city: 'x', capture_id: c, evidence: 'trecho que não existe', gap: 'x', confidence: 1 })) : done('r', last.content[0].content); });
     w = worker(); cap = 'sem captura'; expect((await status(s, await order(s, 'x'), 'completed')).result.result).toContain('não é de uma página aberta'); expect(await q(s, 'select 1 from leads')).toHaveLength(0);
-    const l = await q1(s, `insert into leads(company_id,name,source_url,evidence,stage) values ($1,'L','https://x.co','e','meeting') returning id`, [s.companyId]); await act(s, 'save_price', { code: 'site', name: 'Site', price_cents: 150000 });
-    brain(({ agent, turn, last }) => agent === 'Renata' ? (turn === 0 ? calls(tool('create_proposal', { lead_id: l.id, title: 'P', scope: 'E', items: [{ name: 'Site', price_reais: 1500, qty: 1 }] })) : turn === 1 ? (expect(last.content[0].is_error).toBe(true), calls(tool('create_proposal', { lead_id: l.id, title: 'P', scope: 'E', pricing_reason: '20 horas de R$ 150', items: [{ name: 'Site', price_reais: 1500, qty: 2 }, { name: 'Hospedagem', price_reais: 90, monthly: true }] }))) : done('ok')) : turn === 0 ? calls(tool('delegate_task', { agent: 'sales', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('ok'));
-    await status(s, await order(s, 'y'), 'completed'); const pr = await q1(s, 'select total_cents,monthly_cents,scope from proposals'); expect(pr.total_cents).toBe(300000); expect(pr.monthly_cents).toBe(9000); expect(pr.scope).toContain('20 horas');
+    const l = await q1(s, `insert into leads(company_id,name,source_url,evidence) values ($1,'L','https://x.co','e') returning id`, [s.companyId]); await act(s, 'save_price', { code: 'site', name: 'Site', price_cents: 150000 });
+    brain(({ agent, turn, last }) => agent === 'Sales' ? (turn === 0 ? calls(tool('create_proposal', { lead_id: l.id, title: 'P', scope: 'E', items: [{ code: 'INVENTADO', qty: 1 }] })) : turn === 1 ? (expect(last.content[0].is_error).toBe(true), calls(tool('create_proposal', { lead_id: l.id, title: 'P', scope: 'E', items: [{ code: 'SITE', qty: 2 }] }))) : done('ok')) : turn === 0 ? calls(tool('delegate_task', { agent: 'sales', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('ok'));
+    await status(s, await order(s, 'y'), 'completed'); expect((await q1(s, 'select total_cents from proposals')).total_cents).toBe(300000);
   });
   it('estúdio grava arquivos versionados e recusa segredos', async () => {
     const p = await act(s, 'save_project', { name: 'Site', kind: 'site' }) as { id: string };
-    brain(({ agent, turn, last }) => agent === 'Valentina' ? [calls(tool('write_file', { project_id: p.id, path: 'index.html', content: '<p>1' })), calls(tool('write_file', { project_id: p.id, path: 'index.html', content: '<p>2' }), tool('write_file', { project_id: p.id, path: 'a.js', content: 'ghp_abc' }), tool('write_file', { project_id: p.id, path: '../x', content: 'x' })), calls(tool('read_file', { project_id: p.id, path: 'index.html' }))][turn] ?? done('r', last.content[0].content) : turn === 0 ? calls(tool('delegate_task', { agent: 'landing-studio', title: 'x', instructions: 'x', project_id: p.id })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('f', last.content[0].content));
-    w = worker(); expect((await status(s, await order(s, 'x'), 'completed')).result.result).toContain('<p>2'); expect((await q(s, 'select path,version from project_assets'))).toEqual([{ path: 'index.html', version: 2 }]); expect(await q(s, 'select 1 from project_asset_versions')).toHaveLength(2);
-  });
-  it('só depois do aceite o briefing junta o que o cliente pediu e as imagens dele; a Luna passa o projeto ao dono', async () => {
-    const l = await q1(s, `insert into leads(company_id,name,source_url,evidence,stage) values ($1,'Barbearia B','https://b.co','e','new') returning id`, [s.companyId]);
-    await q(s, `insert into inbound_files(company_id,lead_id,mime,data) values ($1,$2,'image/png','iVBORw0KGgo=')`, [s.companyId, l.id]);
-    const brief = { lead_id: l.id, name: 'Landing da Barbearia B', kind: 'landing_page', brief: 'Quer uma landing page com agendamento pelo WhatsApp, fotos do salão e lista de serviços.', pending: ['preços dos cortes'] };
-    let pid = '';
-    brain(({ agent, turn, last }) => agent === 'Rafael' ? (turn < 2 ? calls(tool('save_brief', brief)) : done('r', last.content[0].content))
-      : turn === 0 ? calls(tool('delegate_task', { agent: 'sdr', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : turn === 2 ? calls(tool('handoff_project', { project_id: (pid = pid || 'x'), note: 'Produzir a landing' })) : done('f', last.content[0].content));
-    w = worker(); const first = await order(s, 'briefing'); await status(s, first, 'completed', 'failed');
-    expect(await q(s, 'select 1 from projects where lead_id=$1', [l.id])).toHaveLength(0); // sem aceite da proposta, sem coleta
-    await q(s, `update leads set stage='replied' where id=$1`, [l.id]); await q(s, `insert into proposals(company_id,lead_id,title,scope,items,total_cents,status) values ($1,$2,'Landing','x','[]',180000,'accepted')`, [s.companyId, l.id]);
-    const id = await order(s, 'briefing de novo'); await until(async () => (await q(s, 'select id from projects where lead_id=$1', [l.id]))[0]);
-    const p = await q1(s, 'select id,kind,pending from projects where lead_id=$1', [l.id]); pid = p.id; expect(p.kind).toBe('landing_page'); expect(p.pending).toContain('preços');
-    await status(s, id, 'completed'); expect((await q(s, 'select path from project_assets where project_id=$1', [p.id]))[0]!.path).toMatch(/^referencias\/.+\.png$/);
-    expect((await q1(s, 'select handoff_at from projects where id=$1', [p.id])).handoff_at).toBeTruthy(); expect(await q(s, `select 1 from notifications where title like 'Projeto para você%'`)).toHaveLength(1);
-  });
-  it('colegas se ajudam: o Rafael pergunta o valor à Renata e recebe a resposta para o cliente', async () => {
-    brain(({ agent, turn, last }) => agent === 'Rafael' ? (turn === 0 ? calls(tool('ask_colleague', { agent: 'sales', question: 'Cliente perguntou quanto fica a landing com agendamento' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('r', last.content[0].content))
-      : agent === 'Renata' ? done('Implantação R$ 1.800 e mensalidade R$ 120') : turn === 0 ? calls(tool('delegate_task', { agent: 'sdr', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('f', last.content[0].content));
-    w = worker(); const id = await order(s, 'responda o cliente'); await status(s, id, 'completed');
-    expect(JSON.stringify(await q(s, `select result from tasks where title='Pergunta de Rafael'`))).toContain('Implantação');
-  });
-  it('aceite do cliente só vale para proposta que saiu com aprovação do dono', async () => {
-    const l = await q1(s, `insert into leads(company_id,name,source_url,evidence,stage) values ($1,'Clínica C','https://c.co','e','replied') returning id`, [s.companyId]);
-    const p = await q1(s, `insert into proposals(company_id,lead_id,title,scope,items,total_cents) values ($1,$2,'Agenda','x','[]',200000) returning id`, [s.companyId, l.id]);
-    brain(({ agent, turn, last }) => agent === 'Rafael' ? (turn === 0 ? calls(tool('record_client_decision', { proposal_id: p.id, accepted: true, note: 'Fechado' })) : done('r', last.content[0].content))
-      : turn === 0 ? calls(tool('delegate_task', { agent: 'sdr', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('f', last.content[0].content));
-    w = worker(); await status(s, await order(s, 'a'), 'completed'); expect((await q1(s, 'select status from proposals where id=$1', [p.id])).status).toBe('draft');
-    await q(s, `update proposals set status='sent' where id=$1`, [p.id]); await status(s, await order(s, 'b'), 'completed');
-    expect((await q1(s, 'select status from proposals where id=$1', [p.id])).status).toBe('accepted'); expect(await q(s, `select 1 from notifications where title like '%aceitou a proposta'`)).toHaveLength(1);
+    brain(({ agent, turn, last }) => agent === 'Landing Studio' ? [calls(tool('write_file', { project_id: p.id, path: 'index.html', content: '<p>1' })), calls(tool('write_file', { project_id: p.id, path: 'index.html', content: '<p>2' }), tool('write_file', { project_id: p.id, path: 'a.js', content: 'ghp_abc' }), tool('write_file', { project_id: p.id, path: '../x', content: 'x' })), calls(tool('check_site', { project_id: p.id }))][turn] ?? done('r', last.content[0].content) : turn === 0 ? calls(tool('delegate_task', { agent: 'landing-studio', title: 'x', instructions: 'x', project_id: p.id })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('f', last.content[0].content));
+    w = worker(); expect((await status(s, await order(s, 'x'), 'completed')).result.result).toContain('doctype'); expect((await q(s, 'select path,version from project_assets'))).toEqual([{ path: 'index.html', version: 2 }]); expect(await q(s, 'select 1 from project_asset_versions')).toHaveLength(2);
   });
   it('agente novo nasce rascunho, só roda depois que o dono ativa', async () => {
-    brain(({ agent, turn }) => agent === 'Lucas' ? (turn === 0 ? calls(tool('create_agent_draft', { slug: 'suporte', name: 'Suporte', department: 'Suporte', mission: 'Ajudar', prompt: 'Ajude', tools: ['delegate_task'], notes: 'x' })) : turn === 1 ? calls(tool('create_agent_draft', { slug: 'suporte', name: 'Suporte', department: 'Suporte', mission: 'Ajudar', prompt: 'Ajude', tools: ['memory_search'], notes: 'x' })) : done('ok')) : agent === 'Suporte' ? done('atendi') : turn === 0 ? calls(tool('delegate_task', { agent: 'agent-builder', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('ok'));
+    brain(({ agent, turn }) => agent === 'Agent Builder' ? (turn === 0 ? calls(tool('create_agent_draft', { slug: 'suporte', name: 'Suporte', department: 'Suporte', mission: 'Ajudar', prompt: 'Ajude', tools: ['delegate_task'], notes: 'x' })) : turn === 1 ? calls(tool('create_agent_draft', { slug: 'suporte', name: 'Suporte', department: 'Suporte', mission: 'Ajudar', prompt: 'Ajude', tools: ['memory_search'], notes: 'x' })) : done('ok')) : agent === 'Suporte' ? done('atendi') : turn === 0 ? calls(tool('delegate_task', { agent: 'agent-builder', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('ok'));
     w = worker(); await status(s, await order(s, 'x'), 'completed'); const a = await q1(s, `select * from agents where slug='suporte'`); expect(a.status).toBe('draft'); await act(s, 'activate_draft', { id: a.id });
     brain(({ agent, turn, last }) => agent === 'Suporte' ? done('atendi') : turn === 0 ? calls(tool('delegate_task', { agent: 'suporte', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('f', last.content[0].content)); expect((await status(s, await order(s, 'y'), 'completed')).result.result).toContain('atendi');
   });
@@ -258,7 +198,7 @@ describe('meta e Pix', () => {
   it('só proposta aceita vira cobrança; receita entra uma vez e move a meta', async () => {
     await act(s, 'set_goal', { cents: 1000000, start: new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }), days: 7 }); await act(s, 'save_pix', { type: 'email', key: 'Pix@Codfax.co', name: 'CODFAX', city: 'São Paulo' }); expect(JSON.stringify(await q(s, 'select * from audit_logs'))).not.toContain('odfax.co"');
     const l = await q1(s, `insert into leads(company_id,name,source_url,evidence) values ($1,'L','https://x.co','e') returning id`, [s.companyId]); const p = await q1(s, `insert into proposals(company_id,lead_id,title,scope,items,total_cents) values ($1,$2,'Site','x','[]',300000) returning id`, [s.companyId, l.id]);
-    brain(({ agent, turn, last }) => agent === 'Renata' ? (turn === 0 ? calls(tool('create_charge', { proposal_id: p.id, percent: 50 })) : done('r', last.content[0].content)) : turn === 0 ? calls(tool('delegate_task', { agent: 'sales', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('f', last.content[0].content)); w = worker();
+    brain(({ agent, turn, last }) => agent === 'Sales' ? (turn === 0 ? calls(tool('create_charge', { proposal_id: p.id, percent: 50 })) : done('r', last.content[0].content)) : turn === 0 ? calls(tool('delegate_task', { agent: 'sales', title: 'x', instructions: 'x' })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('f', last.content[0].content)); w = worker();
     expect((await status(s, await order(s, 'cobre'), 'completed')).result.result).toContain('ainda não foi marcada'); await act(s, 'set_proposal_status', { id: p.id, status: 'accepted' }); expect((await status(s, await order(s, 'cobre'), 'completed')).result.result).toContain('br.gov.bcb.pix');
     const c = await q1(s, 'select * from charges'); expect(c.amount_cents).toBe(150000); const r = await Promise.allSettled([act(s, 'confirm_charge', { id: c.id }), act(s, 'confirm_charge', { id: c.id })]); expect(r.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
     expect((await query(s, 'office', {}) as any).stats.goal).toMatchObject({ done: 150000, cents: 1000000, days_left: 7 }); // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -266,7 +206,7 @@ describe('meta e Pix', () => {
   it('projeto de cliente só é entregue revisado, pago e confirmado pelo dono', async () => {
     const k = await act(s, 'save_client', { name: 'K' }) as { id: string }; const p = await act(s, 'save_project', { name: 'Site', kind: 'site', client_id: k.id }) as { id: string }; await act(s, 'save_pix', { type: 'email', key: 'a@b.co', name: 'C', city: 'SP' });
     const deliver = (x = s) => act(x, 'set_project_status', { id: p.id, status: 'delivered' }); await expect(deliver()).rejects.toThrow('QA'); await act(s, 'create_charge', { description: 'Site', cents: 100, project_id: p.id });
-    brain(({ agent, turn }) => agent === 'Valentina' ? (turn === 0 ? calls(tool('write_file', { project_id: p.id, path: 'index.html', content: '<p>1' })) : done('ok')) : agent === 'Diana' ? calls(tool('submit_verdict', { approved: true, feedback: 'ok' })) : turn === 0 ? calls(tool('delegate_task', { agent: 'landing-studio', title: 'x', instructions: 'x', project_id: p.id, needs_qa: true })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('ok'));
+    brain(({ agent, turn }) => agent === 'Landing Studio' ? (turn === 0 ? calls(tool('write_file', { project_id: p.id, path: 'index.html', content: '<p>1' })) : done('ok')) : agent === 'QA Sentinel' ? calls(tool('submit_verdict', { approved: true, feedback: 'ok' })) : turn === 0 ? calls(tool('delegate_task', { agent: 'landing-studio', title: 'x', instructions: 'x', project_id: p.id, needs_qa: true })) : turn === 1 ? calls(tool('wait_for_team', {})) : done('ok'));
     w = worker(); await status(s, await order(s, 'x', { client_id: k.id }), 'completed'); await expect(deliver()).rejects.toThrow('pagamento'); await act(s, 'confirm_charge', { id: (await q1(s, 'select id from charges')).id }); await expect(deliver({ ...s, rank: 3 })).rejects.toThrow('proprietário');
     await q(s, 'update project_assets set updated_at=now()'); await expect(deliver()).rejects.toThrow('versão atual'); await q(s, `update project_assets set updated_at=now()-interval '1 hour'`); await deliver();
   });
