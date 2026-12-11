@@ -1,0 +1,94 @@
+import { createHmac } from 'node:crypto';
+import { redact } from './log';
+
+/* Segredos ficam só em variáveis de ambiente do servidor; o banco guarda apenas ligado/desligado e saúde. */
+export interface Integration { kind: string; name: string; purpose: string; env: string[] }
+export const INTEGRATIONS: Integration[] = [
+  { kind: 'n8n', name: 'n8n', purpose: 'Executa automações, agenda e redes sociais pelos seus workflows', env: ['N8N_BASE_URL', 'N8N_API_KEY', 'N8N_WEBHOOK_SECRET'] },
+  { kind: 'github', name: 'GitHub', purpose: 'Lê arquivos e publica projetos em uma branch nova', env: ['GITHUB_TOKEN', 'GITHUB_REPO'] },
+  { kind: 'vercel', name: 'Vercel', purpose: 'Consulta deploys. Somente leitura', env: ['VERCEL_TOKEN', 'VERCEL_PROJECT_ID', 'VERCEL_TEAM_ID'] },
+  { kind: 'email', name: 'E-mail (Resend)', purpose: 'Envia e-mails aprovados', env: ['RESEND_API_KEY', 'EMAIL_FROM'] },
+  { kind: 'whatsapp', name: 'WhatsApp (Evolution ou Meta)', purpose: 'Envia mensagens aprovadas', get env() { return process.env.EVOLUTION_API_BASE || !process.env.WHATSAPP_TOKEN ? ['EVOLUTION_API_BASE', 'EVOLUTION_API_KEY', 'EVOLUTION_INSTANCE'] : ['WHATSAPP_TOKEN', 'WHATSAPP_PHONE_ID']; } },
+  { kind: 'leads', name: 'Brasil Lead Hunter', purpose: 'Busca empresas no seu executor. Cada resultado ainda é conferido na fonte', env: ['EXECUTOR_LEADS_URL', 'EXECUTOR_TOKEN'] },
+];
+export const missingEnv = (kind: string) => INTEGRATIONS.find((i) => i.kind === kind)!.env.filter((k) => !process.env[k]);
+const evo = () => !!process.env.EVOLUTION_API_BASE;
+const E = (k: string) => process.env[k] ?? '';
+const base = { github: () => process.env.GITHUB_API_URL || 'https://api.github.com', vercel: () => process.env.VERCEL_API_URL || 'https://api.vercel.com', email: () => process.env.RESEND_API_URL || 'https://api.resend.com', whatsapp: () => process.env.WHATSAPP_API_URL || 'https://graph.facebook.com/v23.0' };
+const n8n = (p: string) => E('N8N_BASE_URL').replace(/\/$/, '') + p;
+
+/** "uncertain": o pedido pode ter chegado do outro lado, então não se repete sozinho. */
+export class ExternalError extends Error { constructor(m: string, public uncertain = false) { super(redact(m)); } }
+async function call(url: string, init: RequestInit = {}) {
+  let r: Response;
+  try { r = await fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(20_000) }); }
+  catch (e) { throw new ExternalError(`Sem resposta: ${(e as Error).message}${((e as Error).cause as { code?: string })?.code ? ` (${((e as Error).cause as { code?: string }).code})` : ''}`, !!init.method && init.method !== 'GET'); }
+  const text = (await r.text()).slice(0, 200_000);
+  if (!r.ok) throw new ExternalError(`HTTP ${r.status}: ${text.slice(0, 300)}`, r.status >= 500 && !!init.method && init.method !== 'GET');
+  try { return JSON.parse(text); } catch { return { text }; }
+}
+const json = (token: string, body?: unknown, method = 'POST', extra: Record<string, string> = {}): RequestInit =>
+  ({ method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': 'codfax', ...extra }, body: body === undefined ? undefined : JSON.stringify(body) });
+const vq = () => `teamId=${encodeURIComponent(E('VERCEL_TEAM_ID'))}`;
+
+export async function health(kind: string): Promise<{ reachable: boolean; authenticated: boolean; detail: string; latency: number }> {
+  const miss = missingEnv(kind); const t0 = Date.now();
+  const out = (reachable: boolean, authenticated: boolean, detail: string) => ({ reachable, authenticated, detail, latency: Date.now() - t0 });
+  if (miss.length) return out(false, false, `Falta configurar: ${miss.join(', ')}`);
+  try {
+    if (kind === 'n8n') {
+      await call(n8n('/healthz'));
+      try { const r = await call(n8n('/api/v1/workflows?limit=1'), { headers: { 'X-N8N-API-KEY': E('N8N_API_KEY') } }); if (!Array.isArray(r.data)) throw new Error('resposta inesperada'); }
+      catch (e) { return out(true, false, `No ar, mas a chave não autenticou: ${(e as Error).message}`); }
+    } else if (kind === 'github') await call(`${base.github()}/repos/${E('GITHUB_REPO')}`, json(E('GITHUB_TOKEN'), undefined, 'GET'));
+    else if (kind === 'vercel') await call(`${base.vercel()}/v9/projects/${E('VERCEL_PROJECT_ID')}?${vq()}`, json(E('VERCEL_TOKEN'), undefined, 'GET'));
+    else if (kind === 'email') await call(`${base.email()}/domains`, json(E('RESEND_API_KEY'), undefined, 'GET'));
+    else if (kind === 'leads') await leadSearch({ segment: 'padaria', city: 'São Paulo', state: 'SP', limit: 1 });
+    else if (kind === 'whatsapp' && evo()) {
+      const r = await call(`${E('EVOLUTION_API_BASE').replace(/\/$/, '')}/instance/connectionState/${encodeURIComponent(E('EVOLUTION_INSTANCE'))}`, { headers: { apikey: E('EVOLUTION_API_KEY') } });
+      const st = r.instance?.state ?? r.state; if (st !== 'open') return out(true, false, `Evolution respondeu, mas o WhatsApp está "${st ?? 'desconhecido'}". Leia o QR code na Evolution.`);
+    } else if (kind === 'whatsapp') await call(`${base.whatsapp()}/${E('WHATSAPP_PHONE_ID')}`, json(E('WHATSAPP_TOKEN'), undefined, 'GET'));
+    return out(true, true, 'Conectado e autenticado');
+  } catch (e) { const m = (e as Error).message; return out(/^HTTP/.test(m), false, m); }
+}
+export const leadSearch = (i: Record<string, unknown>) => call(E('EXECUTOR_LEADS_URL'), json(E('EXECUTOR_TOKEN'), i));
+const ghPath = (p: string) => p.split('/').map(encodeURIComponent).join('/');
+export const vercelDeployments = async () => ((await call(`${base.vercel()}/v6/deployments?projectId=${E('VERCEL_PROJECT_ID')}&limit=10&${vq()}`, json(E('VERCEL_TOKEN'), undefined, 'GET'))).deployments ?? [])
+  .map((d: Record<string, unknown>) => ({ url: d.url, state: d.state, target: d.target ?? 'preview', created: d.created }));
+export async function githubRead(path: string, ref?: string) {
+  const r = await call(`${base.github()}/repos/${E('GITHUB_REPO')}/contents/${ghPath(path)}${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`, json(E('GITHUB_TOKEN'), undefined, 'GET'));
+  return Array.isArray(r) ? r.map((x) => `${x.type} ${x.path}`).join('\n') : Buffer.from(r.content ?? '', 'base64').toString('utf8').slice(0, 60_000);
+}
+/** Executa exatamente o conteúdo aprovado. O id da aprovação é a chave de idempotência. */
+export async function execute(action: string, p: Record<string, any>, id: string): Promise<string> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  if (action === 'send_email') {
+    const r = await call(`${base.email()}/emails`, json(E('RESEND_API_KEY'), { from: E('EMAIL_FROM'), to: [p.to], subject: p.subject, text: p.body }, 'POST', { 'idempotency-key': id }));
+    return `E-mail aceito pelo provedor. Id: ${r.id}`;
+  }
+  if (action === 'send_whatsapp' && evo()) {
+    const r = await call(`${E('EVOLUTION_API_BASE').replace(/\/$/, '')}/message/sendText/${encodeURIComponent(E('EVOLUTION_INSTANCE'))}`, { method: 'POST', headers: { apikey: E('EVOLUTION_API_KEY'), 'content-type': 'application/json' }, body: JSON.stringify({ number: p.to, text: p.body }) });
+    return `Mensagem aceita pela Evolution. Id: ${r.key?.id ?? 'não informado'}`;
+  }
+  if (action === 'send_whatsapp') {
+    const r = await call(`${base.whatsapp()}/${E('WHATSAPP_PHONE_ID')}/messages`, json(E('WHATSAPP_TOKEN'), { messaging_product: 'whatsapp', to: p.to, type: 'text', text: { body: p.body } }));
+    return `Mensagem aceita pela Meta. Id: ${r.messages?.[0]?.id}`;
+  }
+  if (action === 'n8n_run_workflow') {
+    const body = JSON.stringify({ idempotency_key: id, data: p.data }); const ts = String(Math.floor(Date.now() / 1000));
+    const sig = createHmac('sha256', E('N8N_WEBHOOK_SECRET')).update(`${ts}.${body}`).digest('hex');
+    const r = await call(n8n(`/webhook/${ghPath(p.webhook_path)}`), { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-codfax-timestamp': ts, 'x-codfax-signature': `sha256=${sig}`, 'idempotency-key': id } });
+    return `Workflow respondeu: ${JSON.stringify(r).slice(0, 4000)}`;
+  }
+  if (action === 'github_publish_project') {
+    const repo = `${base.github()}/repos/${E('GITHUB_REPO')}`, t = E('GITHUB_TOKEN');
+    const info = await call(repo, json(t, undefined, 'GET'));
+    const head = await call(`${repo}/git/ref/heads/${ghPath(info.default_branch)}`, json(t, undefined, 'GET'));
+    const parent = await call(`${repo}/git/commits/${head.object.sha}`, json(t, undefined, 'GET'));
+    const entries = []; for (const f of p.files as { path: string; content: string; encoding: string }[]) entries.push({ path: `${p.folder}/${f.path}`, mode: '100644', type: 'blob', ...(f.encoding === 'base64' ? { sha: (await call(`${repo}/git/blobs`, json(t, { content: f.content, encoding: 'base64' }))).sha } : { content: f.content }) });
+    const tree = await call(`${repo}/git/trees`, json(t, { base_tree: parent.tree.sha, tree: entries }));
+    const commit = await call(`${repo}/git/commits`, json(t, { message: p.message, tree: tree.sha, parents: [head.object.sha] }));
+    await call(`${repo}/git/refs`, json(t, { ref: `refs/heads/${p.branch}`, sha: commit.sha }));
+    return `Branch ${p.branch} criada em ${E('GITHUB_REPO')}, commit ${commit.sha}`;
+  }
+  throw new ExternalError(`Ação desconhecida: ${action}`);
+}

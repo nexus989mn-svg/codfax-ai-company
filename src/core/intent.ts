@@ -1,0 +1,5 @@
+/* Pedidos que só abrem uma tela: reconhecidos pela frase inteira, sem gastar IA. "Reúna os agentes para criar um site" continua sendo ordem. */
+const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/\b(oi|ola|ei|luna|por favor|agora|ai|pra mim|para mim|aqui)\b/g, ' ').replace(/\s+/g, ' ').trim();
+const TEAM = /^(?:pode |quero |vamos |preciso )?(?:reun[a-z]*|junt[a-z]*|cham[a-z]*|convoc[a-z]*) (?:todos |todo |toda )?(?:os |o |a |as |meus |minha |nossa )?(?:agentes|equipe|time|pessoal|ias|galera)$|^(?:(?:abr[a-z]*|comec[a-z]*|inici[a-z]*|faz[a-z]*|faca|quero|vamos fazer) )?(?:a |uma )?reuniao (?:da|com a|com o|do|com os|dos) (?:agentes|equipe|time|pessoal)$/;
+const OFFICE = /^(?:pode |quero |vamos )?(?:abr[a-z]*|mostr[a-z]*|ver) (?:o |a |me o )?(?:escritorio|local deles|sala deles|local dos agentes|sala dos agentes|painel|codfax)$/;
+export const opens = (text: string): 'team' | 'office' | null => { const t = norm(text); return TEAM.test(t) ? 'team' : OFFICE.test(t) ? 'office' : null; };

@@ -1,0 +1,4 @@
+'use client';
+import Link from 'next/link';
+import { Load, useAct, useQ, when, type Row } from '@/ui/lib';
+export default function Page() { const q = useQ<Row[]>('notifications', 5000); const { run } = useAct(); return <main className="page"><div className="row between"><h1>Avisos</h1>{q.data?.some((n) => !n.read_at) && <button className="btn small" onClick={() => run('read_notifications')}>Marcar como lidos</button>}</div><Load q={q} />{q.data && (q.data.length ? <div className="list">{q.data.map((n) => <Link key={n.id} href={n.link ?? '/'} style={{ textDecoration: 'none', opacity: n.read_at ? .65 : 1 }}><strong className={n.level === 'critical' ? 'err' : ''}>{n.title}</strong> <span className="sm mut num">{when(n.at)}</span><br />{n.body}</Link>)}</div> : <p className="empty">Nenhum aviso.</p>)}</main>; }
