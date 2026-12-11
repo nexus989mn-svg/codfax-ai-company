@@ -1,0 +1,3 @@
+-- Cada agente com o seu cargo.
+set local search_path = codfax, public;
+update agents a set department = n.d from (values ('luna','Diretora de operações'),('growth-scout','Analista de prospecção'),('sdr','Executivo de vendas'),('sales','Gerente comercial e de propostas'),('marketing','Analista de marketing'),('agent-builder','Arquiteto de agentes'),('landing-studio','Analista de escopo e produto'),('engineering','Engenheiro de software'),('automation','Especialista em automação (n8n)'),('success','Gerente de sucesso do cliente'),('finance','Analista financeiro'),('qa','Coordenadora de qualidade')) as n(slug,d) where a.slug = n.slug and a.is_system;

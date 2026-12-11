@@ -59,6 +59,16 @@ export async function githubRead(path: string, ref?: string) {
   const r = await call(`${base.github()}/repos/${E('GITHUB_REPO')}/contents/${ghPath(path)}${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`, json(E('GITHUB_TOKEN'), undefined, 'GET'));
   return Array.isArray(r) ? r.map((x) => `${x.type} ${x.path}`).join('\n') : Buffer.from(r.content ?? '', 'base64').toString('utf8').slice(0, 60_000);
 }
+/** Baixa a imagem ou PDF que o cliente mandou no WhatsApp, pela Evolution. */
+export async function evoMedia(messageId: string): Promise<{ base64: string; mime: string } | null> {
+  if (!evo()) return null;
+  const r = await call(`${E('EVOLUTION_API_BASE').replace(/\/$/, '')}/chat/getBase64FromMediaMessage/${encodeURIComponent(E('EVOLUTION_INSTANCE'))}`, { method: 'POST', headers: { apikey: E('EVOLUTION_API_KEY'), 'content-type': 'application/json' }, body: JSON.stringify({ message: { key: { id: messageId } }, convertToMp4: false }) });
+  return typeof r.base64 === 'string' ? { base64: r.base64, mime: String(r.mimetype ?? 'image/jpeg').split(';')[0]! } : null;
+}
+export async function n8nWorkflows() {
+  const r = await call(n8n('/api/v1/workflows?limit=100'), { headers: { 'X-N8N-API-KEY': E('N8N_API_KEY') } });
+  return ((r.data ?? []) as Record<string, unknown>[]).map((w) => ({ id: w.id, name: w.name, active: w.active, updated: w.updatedAt }));
+}
 /** Executa exatamente o conteúdo aprovado. O id da aprovação é a chave de idempotência. */
 export async function execute(action: string, p: Record<string, any>, id: string): Promise<string> { // eslint-disable-line @typescript-eslint/no-explicit-any
   if (action === 'send_email') {
@@ -78,6 +88,10 @@ export async function execute(action: string, p: Record<string, any>, id: string
     const sig = createHmac('sha256', E('N8N_WEBHOOK_SECRET')).update(`${ts}.${body}`).digest('hex');
     const r = await call(n8n(`/webhook/${ghPath(p.webhook_path)}`), { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-codfax-timestamp': ts, 'x-codfax-signature': `sha256=${sig}`, 'idempotency-key': id } });
     return `Workflow respondeu: ${JSON.stringify(r).slice(0, 4000)}`;
+  }
+  if (action === 'n8n_create_workflow') {
+    const r = await call(n8n('/api/v1/workflows'), { method: 'POST', headers: { 'X-N8N-API-KEY': E('N8N_API_KEY'), 'content-type': 'application/json' }, body: JSON.stringify({ name: p.name, nodes: p.nodes, connections: p.connections, settings: p.settings ?? { executionOrder: 'v1' } }) });
+    return `Workflow "${p.name}" criado no n8n, desligado, id ${r.id}. Abra ${n8n(`/workflow/${r.id}`)} para ligar as credenciais, testar e ativar.`;
   }
   if (action === 'github_publish_project') {
     const repo = `${base.github()}/repos/${E('GITHUB_REPO')}`, t = E('GITHUB_TOKEN');

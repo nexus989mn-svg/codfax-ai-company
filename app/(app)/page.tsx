@@ -16,7 +16,9 @@ const ORDEM: Sala[] = ['trabalho', 'reuniao', 'luna', 'lounge', 'cozinha', 'rece
 function qualidadeInicial(): Qualidade { try { const q = localStorage.getItem('codfax-qualidade'); if (q === 'baixa' || q === 'media' || q === 'alta') return q; } catch { /* armazenamento bloqueado */ } const fraco = matchMedia('(pointer: coarse)').matches || (navigator.hardwareConcurrency ?? 4) <= 4 || ((navigator as unknown as Row).deviceMemory ?? 8) <= 4; return fraco ? 'baixa' : 'media'; }
 function Aviso({ d }: { d: Row }) {
   if (d.company.kill_switch) return <p className="note bad">Tudo parado. A equipe só volta quando você religar.</p>;
-  if (!d.worker.online && d.worker.cloud) return <p className="note bad">Os turnos não estão rodando. Saia e entre de novo para religar o despertador.</p>;
+  if (d.company.mode !== 'approved_execution') return <p className="note warn">A equipe só faz rascunhos: assim ela não consegue mandar mensagem a ninguém. Para prospectar no WhatsApp, escolha <strong>Executar com aprovação</strong> em <Link href="/controle">Controle</Link>. Cada mensagem continua passando por você.</p>;
+  if (!d.zap) return <p className="note warn">O WhatsApp está desligado para a equipe. Em <Link href="/controle">Controle, aba Integrações</Link>, teste e ligue o WhatsApp.</p>;
+  if (!d.worker.online && d.worker.cloud) return <p className="note">A equipe está descansando. Ela acorda sozinha quando você dá uma ordem.</p>;
   if (!d.worker.online) return <p className="note bad">O motor da equipe está desligado. As ordens ficam na fila até ele voltar.</p>;
   if (!d.worker.llm) return <p className="note warn">Falta a chave de IA. Sem ela, ninguém trabalha. <Link href="/chaves">Colocar a chave</Link></p>;
   return null;

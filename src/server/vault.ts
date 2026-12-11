@@ -21,7 +21,7 @@ export async function loadKeys(force = false) {
 }
 export async function storeKeys(v: Record<string, string>) { await system(async (c) => { for (const [k, x] of Object.entries(v)) await c.query('insert into app_keys(name,value) values ($1,$2) on conflict (name) do update set value=$2,updated_at=now()', [k, seal(k, x)]); }); await loadKeys(true); }
 
-/** Liga o despertador: o Postgres do Supabase chama /api/turno. O segredo que autoriza respostas WhatsApp é derivado separadamente. */
+/** Liga o despertador: o Postgres do Supabase chama /api/turno. O segredo da chamada nasce e vive no banco. */
 export async function ensureClock() {
   if (!cloud()) return false; const host = process.env.VERCEL_PROJECT_PRODUCTION_URL; const url = process.env.CODFAX_URL || (host && `https://${host}`); if (!url) return false;
   return system(async (c) => {
@@ -32,12 +32,12 @@ export async function ensureClock() {
   }).catch((e) => { log('error', 'despertador não ligou', { error: e.message }); return false; });
 }
 const same = (a: string, b: string) => { const h = (s: string) => createHash('sha256').update(s).digest(); return timingSafeEqual(h(a), h(b)); };
-/** Chaves de webhook derivadas do código de instalação. */
+/** Chave do endereço do despertador, derivada do código de instalação: some se o código mudar. */
 export const wakeKey = () => { const c = code(); return c ? createHmac('sha256', c).update('codfax-turno').digest('base64url').slice(0, 32) : null; };
 export const zapKey = () => { const c = code(); return c ? createHmac('sha256', c).update('codfax-whatsapp').digest('base64url').slice(0, 32) : null; };
 const host = () => process.env.CODFAX_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
 export const zapUrl = () => { const h = host(), k = zapKey(); return h && k ? `${h}/api/whatsapp?k=${k}` : null; };
-export const wakeUrl = () => { const h = host(), k = wakeKey(); return h && k ? `${h}/api/turno?k=${k}` : null; };
+export const wakeUrl = () => { const host = process.env.CODFAX_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`); const k = wakeKey(); return host && k ? `${host}/api/turno?k=${k}` : null; };
 /** Aceita o despertador do banco (Supabase), o cron da Vercel (CRON_SECRET) ou o endereço com chave (n8n, cron-job.org). */
 export async function clockOk(header: string | null, key: string | null) {
   const k = wakeKey(); if (k && key && same(key, k)) return true;
