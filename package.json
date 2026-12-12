@@ -1,0 +1,52 @@
+{
+  "name": "codfax-ai-company",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "local": "node scripts/local.mjs",
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "worker": "tsx src/worker/main.ts",
+    "db:migrate": "tsx src/db/migrate.ts",
+    "lint": "eslint .",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "tsx tests/e2e/run.ts",
+    "configurar": "node scripts/configurar.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^5.3.1",
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
+    "croner": "^11.1.0",
+    "embedded-postgres": "^18.4.0-beta.17",
+    "fflate": "^0.8.4",
+    "lucide-react": "^1.89.0",
+    "next": "^16.5.1",
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0",
+    "tsx": "^4.23.15",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.187.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.5.1",
+    "playwright-core": "^1.65.2",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

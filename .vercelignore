@@ -1,0 +1,11 @@
+mobile
+tools
+tests
+*.bat
+*.sh
+Dockerfile
+docker-compose.yml
+.data
+.env
+.env.*
+!.env.example

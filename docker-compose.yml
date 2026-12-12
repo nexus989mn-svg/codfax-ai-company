@@ -1,0 +1,29 @@
+# Servidor sempre ligado. Preencha .env (DB_PASSWORD e SETUP_TOKEN incluídos) e rode: docker compose up -d --build
+services:
+  db:
+    image: postgres:18
+    restart: always
+    environment: { POSTGRES_USER: codfax, POSTGRES_DB: codfax, POSTGRES_PASSWORD: "${DB_PASSWORD:?defina DB_PASSWORD}" }
+    volumes: [db:/var/lib/postgresql]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U codfax"], interval: 5s, retries: 20 }
+  migrate: &app
+    build: .
+    image: codfax-app
+    env_file: .env
+    environment: &env { DATABASE_URL: "postgres://codfax:${DB_PASSWORD}@db:5432/codfax", DATABASE_SSL: "", SETUP_TOKEN: "${SETUP_TOKEN:?defina SETUP_TOKEN}" }
+    command: npm run db:migrate
+    depends_on: { db: { condition: service_healthy } }
+  web:
+    <<: *app
+    command: npm start
+    restart: always
+    # só local: publique com HTTPS pelo proxy que você já usa para o n8n
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+  worker:
+    <<: *app
+    command: npm run worker
+    restart: always
+    stop_grace_period: 30s
+    depends_on: { migrate: { condition: service_completed_successfully } }
+volumes: { db: {} }

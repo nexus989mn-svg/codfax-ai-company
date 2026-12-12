@@ -1,0 +1,2 @@
+import type { MetadataRoute } from 'next';
+export default function manifest(): MetadataRoute.Manifest { return { name: 'CODFAX', short_name: 'CODFAX', description: 'Empresa digital operada por agentes de IA', lang: 'pt-BR', start_url: '/', scope: '/', display: 'standalone', background_color: '#0b0d12', theme_color: '#0b0d12', icons: [192, 512].map((n) => ({ src: `/app-${n}.png`, sizes: `${n}x${n}`, type: 'image/png' })) }; }
